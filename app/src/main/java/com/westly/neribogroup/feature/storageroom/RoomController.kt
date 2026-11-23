@@ -198,7 +198,7 @@ class RoomController(
             OVERVIEW -> "This is the whole company. Press A for apps, P for plans, C for copies."
             APPS -> "Press ↓ or ↑ to pick a line, then press Enter to change it."
             PLANS -> "↓ ↑ pick Free, Pro, Premium or Custom. ← → pick size or users. Tab for the next app. Enter to change."
-            COPIES -> "↓ ↑ pick a copy. On a drive, Enter brings it, plugs it in or removes it. After a failed backup, pick Run backup now."
+            COPIES -> "↓ ↑ pick a copy. The cloud copy uploads by itself. After a failed backup, pick Run backup now."
             else -> "Every change is listed here, newest first."
         }
     }
@@ -269,7 +269,7 @@ class RoomController(
     private fun maxSel(): Int = when (page) {
         APPS -> apps().size
         PLANS -> 3
-        COPIES -> if (backup().showRetryRow) 4 else 3
+        COPIES -> if (backup().showRetryRow) 3 else 2
         else -> 0
     }
 
@@ -313,9 +313,8 @@ class RoomController(
                 if (app != null) enterPlan(app)
             }
             COPIES -> when (sel) {
-                2 -> driveEnter('A')
-                3 -> driveEnter('B')
-                4 -> requestRetry()
+                2 -> note("The cloud copy uploads by itself. There is nothing to do here.")
+                3 -> requestRetry()
             }
         }
     }

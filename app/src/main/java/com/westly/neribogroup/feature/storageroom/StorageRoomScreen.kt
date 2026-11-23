@@ -1082,9 +1082,10 @@ private fun OverviewPage(ledger: Ledger, cloud: RoomCloudInfo, backup: BackupVie
     val copiesKb = StorageRules.copiesKb(assets, apps)
     val overKb = StorageRules.companyOverKb(assets, apps)
     // Main: 16 IronWolf Pro 24 TB drives as two groups of 8 (12 hold files): about 261 TB of room for the live data.
-    // Backup: 11 drives in one group (9 hold files): about 196 TB.
+    // Backup: 14 drives in one group (12 hold files): about 261 TB too.
     val mainKb = 261L * 1024L * 1024L * 1024L
-    val backupKb = 196L * 1024L * 1024L * 1024L
+    val backupKb = 261L * 1024L * 1024L * 1024L
+    val cloudView = rememberCloudView(liveKb)
     val syncing = cloud.syncing
     val failover = backup.failover
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1108,7 +1109,7 @@ private fun OverviewPage(ledger: Ledger, cloud: RoomCloudInfo, backup: BackupVie
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SsdCard(
             "Main Storage",
-            "16",
+            "IronWolf Pro 24 TB × 16",
             if (failover) {
                 "Fault: the backup server took over"
             } else {
@@ -1120,7 +1121,7 @@ private fun OverviewPage(ledger: Ledger, cloud: RoomCloudInfo, backup: BackupVie
         )
         SsdCard(
             "Backup Storage",
-            "11",
+            "IronWolf Pro 24 TB × 14",
             when {
                 overKb > 0L -> "Stopped: over the total"
                 failover -> "Serving as the main server"
@@ -1132,11 +1133,21 @@ private fun OverviewPage(ledger: Ledger, cloud: RoomCloudInfo, backup: BackupVie
             Modifier.weight(1f)
         )
     }
+    // The off-site copy is in the cloud, not on a drive: it starts from zero and fills as the live data uploads.
+    Spacer(modifier = Modifier.height(6.dp))
+    SsdCard(
+        "Off-site Cloud",
+        "Backblaze B2 · " + RoomCloud.PLAN_TB + " TB plan · encrypted",
+        cloudNote(cloudView),
+        cloudView.uploadedKb,
+        cloudView.planKb,
+        Modifier.fillMaxWidth()
+    )
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp).horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (backup.routerWeak) SyncPill("Starlink weak", false, ScreenWarn) else SyncPill("Router online", false)
+        if (backup.routerWeak) SyncPill("Fibre weak", false, ScreenWarn) else SyncPill("Fibre online", false)
         when {
             overKb > 0L -> SyncPill("Backup stopped", false, ScreenBad)
             backup.retryRunning -> SyncPill("Backup running", true)
@@ -1144,7 +1155,6 @@ private fun OverviewPage(ledger: Ledger, cloud: RoomCloudInfo, backup: BackupVie
             else -> SyncPill("Nightly backup", false)
         }
         if (failover) SyncPill("Failover", false, ScreenWarn) else SyncPill(if (syncing) "Syncing" else "Server on", syncing)
-        if (backup.driveDueDays > 0) SyncPill("Drive backup due", false, ScreenWarn)
     }
     MonLine("Company storage", if (totalMb > 0L) StorageRules.textMb(totalMb) else "Not set")
     MonBar(copiesKb, totalMb * 1024L)
@@ -1170,7 +1180,7 @@ private fun OverviewPage(ledger: Ledger, cloud: RoomCloudInfo, backup: BackupVie
 
 /** One of the two server cards of the Overview: the orange bar shows the live data against the server's room. */
 @Composable
-private fun SsdCard(title: String, drives: String, note: String, valueKb: Long, ofKb: Long, modifier: Modifier = Modifier) {
+private fun SsdCard(title: String, sub: String, note: String, valueKb: Long, ofKb: Long, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
@@ -1179,7 +1189,7 @@ private fun SsdCard(title: String, drives: String, note: String, valueKb: Long, 
             .padding(8.dp)
     ) {
         Text(title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-        Text("IronWolf Pro 24 TB × " + drives, color = Color(0xFF9FC3E6), fontSize = 9.5.sp)
+        Text(sub, color = Color(0xFF9FC3E6), fontSize = 9.5.sp)
         Spacer(modifier = Modifier.height(6.dp))
         OrangeBar(valueKb, ofKb)
         Text(note, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 5.dp))
@@ -1377,20 +1387,50 @@ private fun CopiesPage(controller: RoomController, ledger: Ledger, cloud: RoomCl
         }
         MonText(status, if (overKb > 0L) ScreenBad else if (bv.failover) ScreenWarn else ScreenDim, 11.5f)
     }
-    val dv = controller.driveView()
-    DriveRow(controller, 2, 'A', dv)
-    DriveRow(controller, 3, 'B', dv)
-    NightlyBackup(controller, bv, dv)
+    CloudRow(controller, liveKb)
+    NightlyBackup(controller, bv)
     Spacer(modifier = Modifier.height(6.dp))
     MonLine("All copies together", StorageRules.text(StorageRules.copiesKb(assets, apps)))
     if (overKb > 0L) MonLine("Over the total by", StorageRules.text(overKb), ScreenBad)
-    DriveHistory(dv)
     NightHistory(bv)
+}
+
+/** The off-site copy on the Copies page: the cloud, not a drive. It starts from zero and fills as the live data uploads. */
+@Composable
+private fun CloudRow(controller: RoomController, liveKb: Long) {
+    val cv = rememberCloudView(liveKb)
+    MonRow(selected = controller.sel == 2, onTap = { controller.tapRow(2, 0) }) {
+        MonLine("Off-site cloud · Backblaze B2", StorageRules.text(cv.uploadedKb))
+        MonBar(cv.uploadedKb, cv.planKb)
+        MonText(
+            "of " + StorageRules.text(cv.planKb) + " plan · " + StorageRules.text(maxOf(0L, cv.planKb - cv.uploadedKb)) + " free",
+            ScreenDim,
+            11.5f
+        )
+        MonText(cloudStatus(cv), if (cv.upToDate) Accent else ScreenDim, 11.5f)
+    }
+}
+
+/** The status line of the cloud row: always worked out from the real waiting amount. */
+private fun cloudStatus(cv: CloudView): String = when {
+    cv.upToDate -> "Up to date · encrypted"
+    cv.firstUpload -> (
+        "First upload · " + StorageRules.text(cv.waitingKb) + " waiting · " + RoomCloud.MB_PER_SECOND + " MB/s · " +
+            leftText(cv.secondsLeft) + " left"
+        )
+    else -> "Uploading · " + StorageRules.text(cv.waitingKb) + " waiting · " + leftText(cv.secondsLeft) + " left"
+}
+
+/** The short line of the cloud card on the Overview. */
+private fun cloudNote(cv: CloudView): String = when {
+    cv.upToDate -> StorageRules.text(cv.uploadedKb) + " in the cloud · up to date"
+    cv.firstUpload -> "First upload · " + StorageRules.text(cv.waitingKb) + " waiting · " + leftText(cv.secondsLeft) + " left"
+    else -> "Uploading · " + StorageRules.text(cv.waitingKb) + " waiting · " + leftText(cv.secondsLeft) + " left"
 }
 
 /** The pretend nightly backup: its state, the "Run backup now" line while the last night is failed, and the drive warning. */
 @Composable
-private fun NightlyBackup(controller: RoomController, bv: BackupView, dv: DriveView) {
+private fun NightlyBackup(controller: RoomController, bv: BackupView) {
     Spacer(modifier = Modifier.height(6.dp))
     val status: Pair<String, Color> = when {
         bv.retryRunning -> "running now" to ScreenDim
@@ -1401,7 +1441,7 @@ private fun NightlyBackup(controller: RoomController, bv: BackupView, dv: DriveV
     MonLine("Nightly backup · 2:00 AM", status.first, status.second)
     if (bv.lastFailed) MonText(bv.lastReason + ". It tries again tonight by itself.", ScreenWarn, 11.5f)
     if (bv.showRetryRow) {
-        MonRow(selected = controller.sel == 4, onTap = { controller.tapRow(4, 0) }) {
+        MonRow(selected = controller.sel == 3, onTap = { controller.tapRow(3, 0) }) {
             if (bv.retryRunning) {
                 MonLine("Run backup now", (bv.retryProgress * 100f).toInt().toString() + "%")
                 MonBar((bv.retryProgress * 100f).toLong(), 100L)
@@ -1411,13 +1451,6 @@ private fun NightlyBackup(controller: RoomController, bv: BackupView, dv: DriveV
                 MonText("Press Enter to run the failed backup again.", ScreenDim, 11.5f)
             }
         }
-    }
-    if (bv.driveDueDays > 0) {
-        MonText(
-            "Drive " + dv.next + " not backed up for " + bv.driveDueDays + " days. Plug in a drive and finish the copy.",
-            ScreenWarn,
-            11.5f
-        )
     }
 }
 
@@ -1519,7 +1552,7 @@ private fun LogPage(ledger: Ledger) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The server room: one photo with the rack (two servers and two drive boxes), four UPS units, router and Starlink
+// The server room: one photo with the rack (two servers and two drive boxes), four UPS units, the MTN FibreX router, the Wi-Fi router and Starlink
 // ---------------------------------------------------------------------------------------------
 
 /** The desk is drawn in a 1536 x 1024 space and scaled to the screen width, like the preview's stage. */
@@ -1529,18 +1562,20 @@ private const val DESK_H = 1024f
 private fun wirePaths(): List<Path> {
     fun path(build: Path.() -> Unit): Path = Path().apply(build)
     return listOf(
-        // Router to the main server: the blue cable.
+        // The MTN FibreX router to the main server: the blue cable.
         path {
-            moveTo(1240f, 424f)
-            cubicTo(1236f, 482f, 1212f, 522f, 1160f, 525f)
-            cubicTo(1100f, 528f, 1040f, 520f, 985f, 512f)
-            cubicTo(950f, 507f, 930f, 502f, 905f, 498f)
+            moveTo(1132f, 411f)
+            cubicTo(1118f, 452f, 1085f, 498f, 1030f, 513f)
+            cubicTo(1005f, 518f, 995f, 517f, 985f, 516f)
+            cubicTo(950f, 509f, 930f, 502f, 905f, 498f)
             cubicTo(880f, 440f, 850f, 360f, 822f, 306f)
         },
         // Main server to the backup server: the 10G link, down the left rack rail.
         path { moveTo(441f, 332f); lineTo(441f, 490f) },
-        // Starlink to the router.
-        path { moveTo(1402f, 425f); lineTo(1380f, 425f) }
+        // The MTN FibreX router to the Wi-Fi router.
+        path { moveTo(1243f, 408f); lineTo(1287f, 408f) },
+        // Starlink to the Wi-Fi router (the backup line).
+        path { moveTo(1398f, 428f); lineTo(1382f, 428f) }
     )
 }
 
@@ -1548,13 +1583,20 @@ private fun wirePaths(): List<Path> {
 private fun driveLights(): List<Offset> {
     val lights = ArrayList<Offset>()
     // The servers: the left bay column (main on top, backup below).
-    for (c in listOf(Offset(468f, 302f), Offset(468f, 326f), Offset(470f, 498f), Offset(470f, 522f))) lights.add(c)
-    // The drive boxes: three columns by four rows (the main box, then the backup box).
-    val columns = floatArrayOf(466f, 577f, 688f)
-    for (rows in listOf(floatArrayOf(373f, 398f, 413f, 442f), floatArrayOf(570f, 593f, 610f, 637f))) {
-        for (y in rows) {
-            for (x in columns) lights.add(Offset(x, y))
-        }
+    for (c in listOf(Offset(468f, 300f), Offset(468f, 323f), Offset(470f, 497f), Offset(470f, 519f))) lights.add(c)
+    // The drive boxes: three columns by four rows (the main box, then the backup box), as measured on the photo.
+    val boxes = listOf(
+        listOf(
+            466f to 372f, 577f to 372f, 688f to 373f, 466f to 396f, 577f to 399f, 689f to 401f,
+            466f to 409f, 578f to 412f, 688f to 412f, 467f to 439f, 578f to 440f, 689f to 441f
+        ),
+        listOf(
+            468f to 567f, 578f to 569f, 689f to 570f, 468f to 592f, 578f to 592f, 689f to 593f,
+            468f to 607f, 579f to 607f, 689f to 609f, 469f to 632f, 579f to 635f, 690f to 637f
+        )
+    )
+    for (box in boxes) {
+        for ((x, y) in box) lights.add(Offset(x, y))
     }
     return lights
 }
@@ -1573,35 +1615,6 @@ private fun DeskPhoto(controller: RoomController, cloud: RoomCloudInfo) {
     )
     val wires = remember { wirePaths() }
     val lights = remember { driveLights() }
-    // The off-site drive: the dock on the table, drive A or B in it, and the USB cable to the backup server.
-    val dock = ImageBitmap.imageResource(R.drawable.room_dock)
-    val driveA = ImageBitmap.imageResource(R.drawable.room_drive_a)
-    val driveB = ImageBitmap.imageResource(R.drawable.room_drive_b)
-    val drive = controller.driveView()
-    val cablePath = remember { drivePath() }
-    val cableMeasure = remember { PathMeasure() }
-    val badgePaint = remember {
-        android.graphics.Paint().apply {
-            color = android.graphics.Color.WHITE
-            textSize = 16f
-            isFakeBoldText = true
-            isAntiAlias = true
-            textAlign = android.graphics.Paint.Align.CENTER
-        }
-    }
-    val cableShown by animateFloatAsState(if (drive.plugged != null) 1f else 0f, tween(1200), label = "cable")
-    val blinkTransition = rememberInfiniteTransition(label = "led")
-    val blink: State<Float> = if (drive.busy) {
-        blinkTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(450, easing = LinearEasing), RepeatMode.Reverse),
-            label = "ledBlink"
-        )
-    } else {
-        remember { mutableStateOf(1f) }
-    }
-    var choose by remember { mutableStateOf(false) }
     // The sync lines only move while the cloud is syncing; otherwise nothing animates and nothing redraws.
     val transition = rememberInfiniteTransition(label = "wires")
     val phase: State<Float> = if (cloud.syncing) {
@@ -1622,7 +1635,7 @@ private fun DeskPhoto(controller: RoomController, cloud: RoomCloudInfo) {
         Box(modifier = Modifier.fillMaxWidth().height(h)) {
             Image(
                 bitmap = photo,
-                contentDescription = "Server room: rack with two servers and two drive boxes, four UPS units, router and Starlink",
+                contentDescription = "Server room: rack with two servers and two drive boxes, four UPS units, the MTN FibreX router, a Wi-Fi router and Starlink",
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier
                     .fillMaxSize()
@@ -1642,39 +1655,6 @@ private fun DeskPhoto(controller: RoomController, cloud: RoomCloudInfo) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val s = size.width / DESK_W
                 scale(s, Offset.Zero) {
-                    // The drive table: the dock is always there, a drive stands in it while it is on the table.
-                    drawImage(dock, dstOffset = IntOffset(14, 354), dstSize = IntSize(dock.width, dock.height), filterQuality = FilterQuality.Medium)
-                    val onDesk = drive.onDesk
-                    if (cableShown > 0.01f) {
-                        val seg = Path()
-                        cableMeasure.setPath(cablePath, false)
-                        cableMeasure.getSegment(0f, cableMeasure.length * cableShown, seg, true)
-                        drawPath(seg, Color(0xFF111111), style = Stroke(width = 7f, cap = StrokeCap.Round))
-                        if (cableShown >= 0.99f && drive.phase != DrivePhase.PLUG) {
-                            val lamp = if (drive.phase == DrivePhase.COPY && blink.value < 0.5f) Color(0xFF1F6A3A) else Color(0xFF43D17A)
-                            drawCircle(lamp, radius = 4f, center = Offset(436f, 512f))
-                        }
-                    }
-                    if (onDesk != null) {
-                        drawImage(
-                            if (onDesk == 'A') driveA else driveB,
-                            dstOffset = IntOffset(104, 360),
-                            dstSize = IntSize(driveA.width, driveA.height),
-                            filterQuality = FilterQuality.Medium
-                        )
-                        drawCircle(if (onDesk == 'A') Color(0xFF1F5FD0) else Color(0xFFE8631A), radius = 12f, center = Offset(153f, 501f))
-                        drawContext.canvas.nativeCanvas.drawText(onDesk.toString(), 153f, 507f, badgePaint)
-                        val on = blink.value > 0.5f
-                        val led = when {
-                            drive.plugged == null -> if (drive.info(onDesk).failed) Color(0xFFFF5A4A) else Color(0xFF2A8A50)
-                            drive.phase == DrivePhase.PLUG || drive.phase == DrivePhase.MOUNT || drive.phase == DrivePhase.VERIFY ->
-                                if (on) Color(0xFFFFB34A) else Color(0xFF4A3A1A)
-                            drive.phase == DrivePhase.COPY -> if (on) Color(0xFF43D17A) else Color(0xFF1F6A3A)
-                            else -> Color(0xFF43D17A)
-                        }
-                        drawCircle(led.copy(alpha = 0.35f), radius = 10f, center = Offset(153f, 480f))
-                        drawCircle(led, radius = 4.5f, center = Offset(153f, 480f))
-                    }
                     if (syncing) {
                         val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 30f), 40f - phase.value)
                         for (wire in wires) {
@@ -1706,70 +1686,15 @@ private fun DeskPhoto(controller: RoomController, cloud: RoomCloudInfo) {
                         .clickable(interactionSource = tapSource, indication = null) { controller.tapTab(4) }
                 )
             }
-            // The drive on the table: a tap asks what to do with it.
-            val key = drive.onDesk
-            if (key != null) {
-                Box(
-                    modifier = Modifier
-                        .offset(x = w * 0.061f, y = h * 0.346f)
-                        .size(width = w * 0.108f, height = h * 0.18f)
-                        .clickable(interactionSource = tapSource, indication = null) { choose = true }
-                )
-            }
-            if (choose && key != null) {
-                val acts = controller.driveActions
-                val plugged = drive.plugged == key
-                val safe = plugged && drive.phase == DrivePhase.SAFE
-                val close = { choose = false }
-                AlertDialog(
-                    onDismissRequest = close,
-                    title = {
-                        Text(if (safe) "Drive $key is safe to remove" else if (plugged) "Copy still running" else "Drive $key")
-                    },
-                    text = {
-                        Text(
-                            if (safe) "The copy is checked. Take the drive home, or only unplug it."
-                            else if (plugged) "Remove drive $key anyway? The copy will be marked incomplete."
-                            else "Plug it into the backup server, or take it home."
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            close()
-                            if (!controller.requireInternet()) return@TextButton
-                            if (safe) {
-                                acts.unplug()
-                                acts.takeHome(key)?.let { controller.note(it, true) }
-                            } else if (plugged) {
-                                acts.unplug()
-                            } else {
-                                controller.requestPlug(key)
-                            }
-                        }) { Text(if (safe) "Take it home" else if (plugged) "Remove anyway" else "Plug in") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = {
-                            close()
-                            if (!safe && plugged) return@TextButton
-                            if (!controller.requireInternet()) return@TextButton
-                            if (safe) {
-                                acts.unplug()
-                            } else if (!plugged) {
-                                acts.takeHome(key)?.let { controller.note(it, true) }
-                            }
-                        }) { Text(if (safe) "Just unplug" else if (plugged) "Keep copying" else "Take home") }
-                    }
-                )
-            }
+            // The MTN FibreX router on the table: a tap opens the Copies page (the off-site copy goes out through it).
+            Box(
+                modifier = Modifier
+                    .offset(x = w * 0.7357f, y = h * 0.3174f)
+                    .size(width = w * 0.0781f, height = h * 0.1123f)
+                    .clickable(interactionSource = tapSource, indication = null) { controller.tapTab(4) }
+            )
         }
     }
-}
-
-/** The USB cable from the dock on the table to the front of the backup server (picture coordinates). */
-private fun drivePath(): Path = Path().apply {
-    moveTo(153f, 515f)
-    cubicTo(148f, 600f, 120f, 690f, 235f, 700f)
-    cubicTo(330f, 708f, 395f, 640f, 436f, 520f)
 }
 
 // ---------------------------------------------------------------------------------------------

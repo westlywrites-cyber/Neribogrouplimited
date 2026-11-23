@@ -38,7 +38,7 @@ data class BackupView(
     val retryRunning: Boolean,
     val retryProgress: Float,
     val retryLeftSeconds: Long,
-    /** The Starlink signal is weak right now (a short, harmless event). */
+    /** The fibre signal is weak right now (a short, harmless event). */
     val routerWeak: Boolean,
     /** The main server has a fault right now and the backup server is serving as the main one. */
     val failover: Boolean,
@@ -88,7 +88,7 @@ object RoomBackup {
     /** About 1 night in 10 fails (11 in 100 before the "never two in a row" rule). */
     private const val FAIL_PER_100 = 11
 
-    /** Starlink weak signal: about 1 or 2 days a month. */
+    /** Fibre weak signal: about 1 or 2 days a month. */
     private const val ROUTER_PER_100 = 5
 
     /** Main server fault: about 1 day in 60 (once every two months). */
@@ -97,7 +97,7 @@ object RoomBackup {
     private const val DRIVE_DUE_DAYS = 5
 
     private val REASONS = listOf(
-        "Starlink dropped during the copy",
+        "The fibre line dropped during the copy",
         "UPS battery test paused the backup",
         "backup server was busy with another job"
     )
@@ -288,7 +288,7 @@ object RoomBackup {
         return day
     }
 
-    /** A short Starlink weak-signal event of one day: (start, end) in millis, or null. */
+    /** A short fibre weak-signal event of one day: (start, end) in millis, or null. */
     private fun routerEvent(day: LocalDate, zone: ZoneId): Triple<Long, Long, String>? {
         val e = day.toEpochDay()
         if (roll(e, 11, 100) >= ROUTER_PER_100) return null
@@ -401,8 +401,8 @@ object RoomBackup {
             val router = routerEvent(day, zone)
             if (router != null) {
                 val e = day.toEpochDay()
-                logOnce(now, "r-s-$e", router.first, RoomLevel.WARN, "router", "Starlink signal weak (" + router.third + ")")
-                logOnce(now, "r-e-$e", router.second, RoomLevel.INFO, "router", "Starlink signal back to normal")
+                logOnce(now, "r-s-$e", router.first, RoomLevel.WARN, "router", "Fibre signal weak (" + router.third + ")")
+                logOnce(now, "r-e-$e", router.second, RoomLevel.INFO, "router", "Fibre signal back to normal")
                 if (now >= router.first && now < router.second) routerWeak = true
             }
             val fault = faultEvent(day, zone)
