@@ -46,3 +46,13 @@ SoftwareClientsScreen.kt, AppViewModel.kt, MainActivity.kt.
 - Company Storage cards: Main Storage says "IronWolf Pro 24 TB x 16" with 261 TB of room (two groups of 8, 12 drives hold files); Backup Storage says "x 11" with 196 TB (one group of 11, 9 hold files). SsdCard now takes the drive count.
 - Not changed: the company storage total lives in the ledger (assets.storageTotalMb), not in the code.
 - Not compiled here (no Kotlin compiler in this environment): the GitHub Actions build is the first compile.
+
+## Storage room: off-site cloud, MTN FibreX router, backup of 14 drives
+- New room photos (on, s1, s2, off): the MTN FibreX router is now on the table beside the Wi-Fi router and the Starlink dish, with its green fibre cable and the blue cable to the rack. res/drawable-nodpi/room_desk.jpg, room_pwr_s1.jpg, room_pwr_s2.jpg, room_pwr_off.jpg.
+- The off-site copy is now the cloud (Backblaze B2, 100 TB plan), not drives. The drive table, the dock, drive A and B, the USB cable, the "on desk" badge and the drive tap area are gone from the room picture. The Drive A and Drive B rows and the drive history are gone from the Copies page, and the "Drive backup due" pill and the drive warning are gone too.
+- New RoomCloud.kt: the cloud copy starts from 0 KB the first time it is shown and fills at the speed of the fibre line (106 MB/s) until it has caught up with the live data. After that each new file goes up by itself. The waiting amount and the time left are always worked out from the real live data of the company (more data shows more, less data shows less). The numbers are kept on this phone only, never in the ledger.
+- Copies page: one "Off-site cloud · Backblaze B2" row (uploaded of the 100 TB plan, free, status line). Its row is number 3 (Enter says it uploads by itself); the Run backup now row moved to number 4.
+- Company Storage page: Backup Storage now says IronWolf Pro 24 TB x 14 with 261 TB of room (12 of the 14 drives hold files). A new Off-site Cloud card shows the uploaded amount against the plan. The chips say Fibre online / Fibre weak instead of Router online / Starlink weak, and the nightly backup wording says fibre instead of Starlink.
+- Room picture: the wire lines start at the MTN FibreX router; the drive lights, tap areas (the rack, the servers, the drive boxes) and a new tap area on the MTN router (opens Copies) are measured on the new photo.
+- StorageRoomScreen.kt, RoomController.kt, RoomBackup.kt changed. The old drive code (RoomDrive.kt and the controller drive functions) is still in the project but no longer reachable from the screen.
+- Not compiled here (no Kotlin compiler in this environment): the GitHub Actions build is the first compile.
