@@ -495,7 +495,7 @@ class SyncEngine(
     fun countUnsynced(ledger: Ledger): Int {
         return try {
             val sync = loadSync()
-            val docs = LedgerSplitter.split(LedgerStorage.toJson(ledger))
+            val docs = docsFor(ledger)
             changedKeys(docs, sync, emptySet()).size
         } catch (e: Exception) {
             0
@@ -905,8 +905,7 @@ class SyncEngine(
     /** Section 9: decide per document, keep copies for conflicts, join, save, tell the app. */
     private fun applyChanges(host: SyncHost, sync: SyncData, pull: PullChanges): StepOutcome {
         val base = host.currentLedger()
-        val baseText = LedgerStorage.toJson(base)
-        val local = LedgerSplitter.split(baseText)
+        val local = docsFor(base)
         val localByKey = HashMap<String, SplitDoc>()
         for (d in local) localByKey[d.key] = d
 
@@ -953,7 +952,7 @@ class SyncEngine(
         // Conflicts: the phone's version is copied first. If that fails, nothing at all is applied.
         var copyName = ""
         if (conflictKeys.isNotEmpty()) {
-            copyName = makeConflictCopy(baseText)
+            copyName = makeConflictCopy(LedgerStorage.toJson(base))
                 ?: return StepOutcome(problem("Could not make a safety copy. Nothing was changed."), false, 0)
         }
         var newConflicts = 0
@@ -1013,6 +1012,51 @@ class SyncEngine(
         return if (ok) JoinOutcome(true, false, null) else JoinOutcome(false, true, null)
     }
 
+    // ---- one whole-ledger pass at a time ----
+
+    /** The cut-up documents of one ledger. The ledger is held weakly, so an old ledger is never kept alive by this. */
+    private class SplitCache(val ledger: java.lang.ref.WeakReference<Ledger>, val docs: List<SplitDoc>)
+
+    private val splitLock = Any()
+
+    /** Soft: the system may drop it when memory is short; the next call then simply cuts the ledger again. */
+    @Volatile
+    private var splitCacheRef: java.lang.ref.SoftReference<SplitCache>? = null
+
+    private fun cachedDocs(ledger: Ledger): List<SplitDoc>? {
+        val cache = splitCacheRef?.get() ?: return null
+        return if (cache.ledger.get() === ledger) cache.docs else null
+    }
+
+    /**
+     * The documents of [ledger] (the same ones LedgerSplitter.split gives). Turning the whole ledger into text and
+     * cutting it up needs a lot of memory, so only one thread does it at a time, and the answer for the same
+     * ledger is reused: a sync that finds nothing new, and the check on app start, no longer repeat it.
+     */
+    private fun docsFor(ledger: Ledger): List<SplitDoc> {
+        val quick = cachedDocs(ledger)
+        if (quick != null) return quick
+        return synchronized(splitLock) {
+            cachedDocs(ledger) ?: run {
+                val docs = LedgerSplitter.split(LedgerStorage.toJson(ledger))
+                splitCacheRef = java.lang.ref.SoftReference(SplitCache(java.lang.ref.WeakReference(ledger), docs))
+                docs
+            }
+        }
+    }
+
+    /**
+     * True when joining [docs] again gives exactly the ledger text. Kept in its own function so the big texts
+     * are released as soon as it returns, before anything is sent.
+     */
+    private fun splitRoundTripOk(ledger: Ledger, docs: List<SplitDoc>): Boolean {
+        val text = LedgerStorage.toJson(ledger)
+        val rebuilt = LedgerStorage.toJson(
+            LedgerStorage.fromJson(LedgerSplitter.join(docs.associate { it.key to it.text }))
+        )
+        return rebuilt == text
+    }
+
     // ---- push ----
 
     private fun pushLoop(host: SyncHost): PushLoopOutcome {
@@ -1053,18 +1097,14 @@ class SyncEngine(
     }
 
     private fun buildDirtyBatch(ledger: Ledger, sync: SyncData): BuildResult {
-        val text = LedgerStorage.toJson(ledger)
-        val docs = LedgerSplitter.split(text)
+        val docs = docsFor(ledger)
         val blocked = HashSet<String>()
         for (c in parseConflicts(sync)) if (!c.handled) blocked.add(c.key)
         val keys = changedKeys(docs, sync, blocked)
         if (keys.isEmpty()) return BuildResult(null, null)
 
         // Safety: joining the documents again must give exactly the same ledger. If not, nothing is sent.
-        val rebuilt = LedgerStorage.toJson(
-            LedgerStorage.fromJson(LedgerSplitter.join(docs.associate { it.key to it.text }))
-        )
-        if (rebuilt != text) {
+        if (!splitRoundTripOk(ledger, docs)) {
             return BuildResult(null, problem("The safety check before the upload failed, so nothing was uploaded. Your data is untouched."))
         }
         var biggest = 0
