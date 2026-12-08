@@ -1,0 +1,87 @@
+name: Apply update
+
+# How to use: upload ONE zip into the "updates" folder of this repo (GitHub website, Add file, Upload files).
+# This workflow unzips it into the repo, deletes the zip, commits, and then starts "Build APK".
+# Only files under app/ (and CHANGES_NOTES.md) are accepted. Anything else makes it stop and change nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "updates/*.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: apply-update
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Check and unzip
+        run: |
+          set -e
+          shopt -s nullglob
+          zips=(updates/*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "There is no zip in the updates folder. Nothing to do."
+            exit 0
+          fi
+          for z in "${zips[@]}"; do
+            echo "Checking $z"
+            if ! unzip -tq "$z" > /dev/null; then
+              echo "REFUSED: $z is not a good zip file."
+              exit 1
+            fi
+            if unzip -Z "$z" | grep -q '^l'; then
+              echo "REFUSED: $z contains a shortcut (symbolic link)."
+              exit 1
+            fi
+            unzip -Z1 "$z" > /tmp/entries.txt
+            while IFS= read -r f; do
+              case "$f" in
+                */) continue ;;
+              esac
+              case "$f" in
+                /*|*..*|*\\*)
+                  echo "REFUSED: unsafe path: $f"
+                  exit 1
+                  ;;
+              esac
+              case "$f" in
+                app/*|CHANGES_NOTES.md) ;;
+                *)
+                  echo "REFUSED: $f is not under app/ (the zip must start at app/, not at a top folder)."
+                  exit 1
+                  ;;
+              esac
+            done < /tmp/entries.txt
+            echo "Unzipping $z"
+            unzip -o -q "$z" -d .
+            git rm -q -f "$z"
+          done
+
+      - name: Commit the update
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+            exit 0
+          fi
+          git commit -q -m "Apply update from zip"
+          git push
+
+      - name: Start Build APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
