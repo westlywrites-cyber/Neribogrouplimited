@@ -1061,7 +1061,8 @@ class SyncEngine(
 
     private fun pushLoop(host: SyncHost): PushLoopOutcome {
         var loops = 0
-        while (loops < 3) {
+        // Uploads are small now, so allow enough rounds to send every changed document.
+        while (loops < 60) {
             loops++
             val built = buildDirtyBatch(host.currentLedger(), loadSync())
             val failure = built.failure
@@ -1117,8 +1118,13 @@ class SyncEngine(
         val byKey = HashMap<String, SplitDoc>()
         for (d in docs) byKey[d.key] = d
         val changes = ArrayList<PendingChange>()
+        var batchBytes = 0
         for (key in keys) {
             val doc = byKey[key]
+            // Keep each upload small. A document bigger than the limit goes alone.
+            val size = doc?.text?.toByteArray(Charsets.UTF_8)?.size ?: 0
+            if (changes.isNotEmpty() && batchBytes + size > MAX_BYTES_PER_BATCH) break
+            batchBytes += size
             val baseVersion = sync.docs[key]?.version ?: 0
             if (doc != null) {
                 changes.add(PendingChange(key, baseVersion, doc.text, doc.sha256, false))
@@ -1163,6 +1169,13 @@ class SyncEngine(
 
     /** Sends a saved batch and handles every kind of answer. The batch stays saved until the server answers. */
     private fun sendPending(batch: PendingBatch): PushAnswer {
+        // A big batch saved by the old code would be re-sent forever. Drop only the saved copy:
+        // the ledger is untouched and its changes are found again, then sent in small uploads.
+        if (batch.mode == "normal" && batch.changes.size > 1 &&
+            batch.changes.sumOf { it.payload.toByteArray(Charsets.UTF_8).size } > MAX_BYTES_PER_BATCH
+        ) {
+            if (SyncStore.save(app, loadSync().copy(pending = null))) return PushAnswer.Ok
+        }
         var attempt = 0
         while (attempt < 3) {
             attempt++
@@ -1542,6 +1555,7 @@ class SyncEngine(
         const val STEP_DOWNLOAD = 5
 
         const val MAX_DOCS_PER_BATCH = 200
+        const val MAX_BYTES_PER_BATCH = 2_000_000
 
         /** The history list shows at most this many versions. */
         const val HISTORY_ROWS = 20
