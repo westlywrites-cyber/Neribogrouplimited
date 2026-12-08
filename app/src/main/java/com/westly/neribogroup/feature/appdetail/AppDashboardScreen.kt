@@ -64,6 +64,7 @@ import com.westly.neribogroup.data.DiceEngine
 import com.westly.neribogroup.data.RollBlock
 import com.westly.neribogroup.data.AppUser
 import com.westly.neribogroup.data.AdvertPlatform
+import com.westly.neribogroup.data.AdvertPreset
 import com.westly.neribogroup.data.Channel
 import com.westly.neribogroup.data.ChannelRules
 import com.westly.neribogroup.feature.common.NeriboDialog
@@ -140,7 +141,9 @@ fun AppDashboardScreen(
     onAiCheck: () -> Unit = {},
     onAiRollBuiltIn: () -> Unit = {},
     /** Part C: names of the Socials accounts the owner added; the advert form gets a followers field for each. */
-    extraAdvertPlatforms: List<String> = emptyList()
+    extraAdvertPlatforms: List<String> = emptyList(),
+    /** Ambassadors and the company's own accounts, for the New advert form. */
+    advertPresets: List<AdvertPreset> = emptyList()
 ) {
     val gate = LocalBiometricGate.current
     var editing by remember { mutableStateOf(false) }
@@ -974,7 +977,8 @@ fun AppDashboardScreen(
                             onOpenAdvert = { openAdvertId = it },
                             onStartAdvert = onStartAdvert,
                             onStopAdvert = onStopAdvert,
-                            extraPlatformNames = extraAdvertPlatforms
+                            extraPlatformNames = extraAdvertPlatforms,
+                            presets = advertPresets
                         )
                     }
 

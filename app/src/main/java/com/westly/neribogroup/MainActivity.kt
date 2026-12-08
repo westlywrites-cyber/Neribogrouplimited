@@ -42,6 +42,7 @@ import com.westly.neribogroup.feature.group.CasesScreen
 import com.westly.neribogroup.feature.group.CompanyCostsScreen
 import com.westly.neribogroup.feature.group.GroupDashboardScreen
 import com.westly.neribogroup.data.Channel
+import com.westly.neribogroup.data.PromoEngine
 import com.westly.neribogroup.feature.group.ChannelBalanceScreen
 import com.westly.neribogroup.feature.group.DeploySitesScreen
 import com.westly.neribogroup.feature.group.DocumentsScreen
@@ -54,6 +55,9 @@ import com.westly.neribogroup.feature.dell.DellShortcut
 import com.westly.neribogroup.feature.dell.OpayWindowContent
 import com.westly.neribogroup.feature.dell.dellShortcuts
 import com.westly.neribogroup.feature.hosting.HostingScreen
+import com.westly.neribogroup.feature.promo.AmbassadorsScreen
+import com.westly.neribogroup.feature.promo.OutreachScreen
+import com.westly.neribogroup.feature.promo.PromoStudioScreen
 import com.westly.neribogroup.feature.group.SettingsScreen
 import com.westly.neribogroup.feature.group.SocialsScreen
 import com.westly.neribogroup.feature.group.StaffListScreen
@@ -520,7 +524,8 @@ private fun NeriboScreens(vm: AppViewModel, onExport: () -> Unit, onImport: () -
             aiChecking = vm.aiRunning,
             onAiCheck = { vm.runAiJobs() },
             onAiRollBuiltIn = { vm.aiRollBuiltIn(openApp.id) },
-            extraAdvertPlatforms = vm.extraAdvertPlatformNames()
+            extraAdvertPlatforms = vm.extraAdvertPlatformNames(),
+            advertPresets = PromoEngine.advertPresets(vm.ledger)
         )
     } else if (openStaff != null) {
         StaffDetailScreen(
@@ -668,6 +673,37 @@ private fun NeriboScreens(vm: AppViewModel, onExport: () -> Unit, onImport: () -
                         vm.openSection = null
                     }
                 }
+            )
+            Section.OUTREACH -> OutreachScreen(
+                ledger = vm.ledger,
+                aiOn = vm.aiActive,
+                aiChecking = vm.aiRunning,
+                onCheck = { vm.runAiJobs() },
+                onSend = { name, email, subject, body -> vm.sendOutreach(name, email, subject, body) },
+                onDelete = { vm.deleteOutreach(it) },
+                onRetry = { vm.retryOutreach(it) },
+                onBack = { vm.openSection = null }
+            )
+            Section.AMBASSADORS -> AmbassadorsScreen(
+                ledger = vm.ledger,
+                platformNames = vm.promoPlatformNames(),
+                onBack = { vm.openSection = null },
+                onSave = { id, name, platforms, note -> vm.saveAmbassador(id, name, platforms, note) },
+                onDelete = { vm.deleteAmbassador(it) }
+            )
+            Section.PROMO -> PromoStudioScreen(
+                ledger = vm.ledger,
+                aiOn = vm.aiActive,
+                aiChecking = vm.aiRunning,
+                onCheck = { vm.runAiJobs() },
+                onAdd = { title, brief, length, source, ambassadorId, appIds, channels, startIn ->
+                    vm.addPromoVideo(title, brief, length, source, ambassadorId, appIds, channels, startIn)
+                },
+                onShot = { vm.markPromoShot(it) },
+                onGoLive = { vm.goLivePromo(it) },
+                onDelete = { vm.deletePromoVideo(it) },
+                onRetryScript = { vm.retryPromoScript(it) },
+                onBack = { vm.openSection = null }
             )
             Section.SOCIALS -> SocialsScreen(
                 ledger = vm.ledger,

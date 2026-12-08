@@ -257,6 +257,7 @@ object LedgerStorage {
         root.put("socials", SocialsJson.toJson(ledger.socials))
         root.put("assets", assetsToJson(ledger.assets))
         root.put("hosting", HostingJson.toJson(ledger.hosting))
+        root.put("promo", PromoJson.toJson(ledger.promo))
 
         return root.toString(2)
     }
@@ -438,7 +439,8 @@ object LedgerStorage {
             software = SoftwareJson.fromJson(root.optJSONObject("software")),
             socials = if (socialsObject != null) SocialsJson.fromJson(socialsObject) else SocialsData(),
             assets = jsonToAssets(root.optJSONObject("assets")),
-            hosting = HostingJson.fromJson(root.optJSONObject("hosting"))
+            hosting = HostingJson.fromJson(root.optJSONObject("hosting")),
+            promo = PromoJson.fromJson(root.optJSONObject("promo"))
         ).withSoftwareApp().withHostingApp().withoutDuplicateLegalExpenses()
         return if (socialsObject == null) loaded.withSocialsSeeded(System.currentTimeMillis()) else loaded
     }

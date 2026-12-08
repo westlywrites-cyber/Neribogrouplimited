@@ -10,6 +10,9 @@ import com.westly.neribogroup.data.ComplaintCase
 import com.westly.neribogroup.data.DiceEngine
 import com.westly.neribogroup.data.DiceKind
 import com.westly.neribogroup.data.Ledger
+import com.westly.neribogroup.data.OutreachRules
+import com.westly.neribogroup.data.OutreachStatus
+import com.westly.neribogroup.data.PromoEngine
 import com.westly.neribogroup.data.PresetIdentity
 import com.westly.neribogroup.data.PresetRoll
 import com.westly.neribogroup.data.RollBlock
@@ -148,6 +151,13 @@ interface AiJobHost {
      * the live ledger on the main thread. Only empty comments are filled. True when saved or nothing changed.
      */
     fun applyRollNotes(advertComments: Map<String, String>, socialComments: Map<String, String>): Boolean
+
+    /**
+     * Outreach Mail and Promo Studio: changes the live ledger on the main thread. [build] gets the LIVE ledger and the
+     * protected "now" and returns the new ledger (or null when nothing may change). ledger.json is written first.
+     * True when the change is saved or there was nothing to change; false when it could not be saved.
+     */
+    fun applyPromoChange(build: (Ledger, Long) -> Ledger?): Boolean
 }
 
 class JobRollOutcome(val result: JobRollResult, val skeleton: CaseSkeleton?)
@@ -788,12 +798,18 @@ class AiJobEngine(
         val caseRun = processCases(host, caseRows, false, notices)
         if (caseRun.added > 0) rolledAny = true
 
+        // Outreach Mail and Promo Studio: Claude's replies and scripts. No daily limit: every waiting item has its own job.
+        val promoRun = processPromo(host, notices)
+        if (promoRun.changed) rolledAny = true
+        if (promoRun.problem.isNotEmpty() && publishProblem.isEmpty()) publishProblem = promoRun.problem
+
         val message = when {
             publishProblem.isNotEmpty() -> publishProblem
             caseRun.failure != null && !rolledAny -> failure(caseRun.failure).message
             soFailure != null && !rolledAny -> soFailure.message
+            promoRun.failure != null && !rolledAny -> failure(promoRun.failure).message
             rolledAny -> ""
-            waiting + answered > 0 -> "Checked just now. Claude has not finished yet."
+            waiting + answered + promoRun.waiting > 0 -> "Checked just now. Claude has not finished yet."
             else -> "Checked just now. Nothing new from Claude yet."
         }
         return AiRunResult(
@@ -1304,6 +1320,140 @@ class AiJobEngine(
 
     private fun rejectAll(rows: List<JobRow>, reason: String) {
         for (row in rows) reject(row, reason)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Outreach Mail and Promo Studio: Claude writes the replies and the scripts
+    // Every WAITING email and every video whose script is expected has its own job. The job is published at once
+    // (no daily limit), Claude answers it at "roll next", and the app checks the answer again before using it.
+    // A refused answer is asked again with a new job key, up to 3 times. The state lives in the ledger, so
+    // nothing here is remembered separately.
+    // ---------------------------------------------------------------------------------------------
+
+    private class PromoRun(
+        val changed: Boolean = false,
+        val waiting: Int = 0,
+        val failure: ApiResult? = null,
+        val problem: String = ""
+    )
+
+    private fun processPromo(host: AiJobHost, notices: MutableList<String>): PromoRun {
+        val start = host.currentLedger()
+        val mails = start.promo.outreach.filter { it.status == OutreachStatus.WAITING }
+        val videos = start.promo.videos.filter { it.scriptWaiting }
+        if (mails.isEmpty() && videos.isEmpty()) return PromoRun()
+
+        val rows = ArrayList<PromoRow>()
+        for (statuses in listOf(listOf("pending", "claimed"), listOf("submitted"))) {
+            val asked = JSONArray()
+            for (s in statuses) asked.put(s)
+            val r = api.rpc("list_jobs", JSONObject().put("p_statuses", asked).put("p_limit", 100))
+            if (r is ApiResult.Ok) {
+                rows.addAll(PromoAiRules.parseRows(r.json))
+            } else {
+                return PromoRun(waiting = mails.size + videos.size, failure = r)
+            }
+        }
+        val byKey = HashMap<String, PromoRow>()
+        for (row in rows) if (!byKey.containsKey(row.dedupeKey)) byKey[row.dedupeKey] = row
+
+        var changed = false
+        var waiting = 0
+        var published = 0
+        var problem = ""
+        var failure: ApiResult? = null
+
+        // Publishes one job. True when Claude can now answer it; false when the cloud has it but it is closed.
+        fun publish(job: JSONObject): Boolean? {
+            val r = api.rpc("publish_roll_jobs", body().put("p_jobs", JSONArray().put(job)))
+            if (r is ApiResult.Ok) return r.json.optInt("inserted", 0) > 0
+            if (r is ApiResult.AppError) {
+                problem = "Could not put Claude's outreach or promo job in the cloud (" +
+                    (if (r.code.isEmpty()) "error" else r.code) + ")."
+            } else if (failure == null) {
+                failure = r
+            }
+            return null
+        }
+
+        for (mail in mails) {
+            val row = byKey[PromoAiRules.replyKey(mail.id, mail.attempts + 1)]
+            if (row != null && row.status == "submitted") {
+                val check = PromoAiRules.checkReply(row.result)
+                if (check.ok) {
+                    val saved = host.applyPromoChange { ledger, now ->
+                        ledger.copy(promo = OutreachRules.withReply(ledger.promo, mail.id, check.name, check.body, now))
+                    }
+                    if (saved) {
+                        markAppliedIds(listOf(row.id))
+                        changed = true
+                        notices.add("A reply came in from " + check.name + ".")
+                    } else {
+                        waiting++
+                    }
+                } else {
+                    rejectId(row.id, check.reason)
+                    if (host.applyPromoChange { ledger, _ ->
+                            ledger.copy(promo = OutreachRules.withAttemptUsed(ledger.promo, mail.id))
+                        }) changed = true
+                    waiting++
+                }
+            } else if (row != null) {
+                waiting++
+            } else if (published >= PromoAiRules.MAX_PUBLISH_PER_PASS) {
+                waiting++
+            } else {
+                published++
+                waiting++
+                val open = publish(PromoAiRules.buildReplyJob(host.currentLedger(), mail, System.currentTimeMillis()))
+                if (open == false) {
+                    // The cloud has this job but it is no longer open: the next try uses a new key.
+                    if (host.applyPromoChange { ledger, _ ->
+                            ledger.copy(promo = OutreachRules.withAttemptUsed(ledger.promo, mail.id))
+                        }) changed = true
+                }
+            }
+        }
+
+        for (video in videos) {
+            val row = byKey[PromoAiRules.scriptKey(video.id, video.scriptAttempts + 1)]
+            if (row != null && row.status == "submitted") {
+                val check = PromoAiRules.checkScript(row.result, video.lengthSeconds)
+                val script = check.script
+                if (check.ok && script != null) {
+                    val saved = host.applyPromoChange { ledger, _ ->
+                        ledger.copy(promo = PromoEngine.withScript(ledger.promo, video.id, script))
+                    }
+                    if (saved) {
+                        markAppliedIds(listOf(row.id))
+                        changed = true
+                        notices.add("Claude wrote the script of \"" + video.title + "\".")
+                    } else {
+                        waiting++
+                    }
+                } else {
+                    rejectId(row.id, check.reason)
+                    if (host.applyPromoChange { ledger, _ ->
+                            ledger.copy(promo = PromoEngine.withScriptAttemptUsed(ledger.promo, video.id))
+                        }) changed = true
+                    waiting++
+                }
+            } else if (row != null) {
+                waiting++
+            } else if (published >= PromoAiRules.MAX_PUBLISH_PER_PASS) {
+                waiting++
+            } else {
+                published++
+                waiting++
+                val open = publish(PromoAiRules.buildScriptJob(host.currentLedger(), video, System.currentTimeMillis()))
+                if (open == false) {
+                    if (host.applyPromoChange { ledger, _ ->
+                            ledger.copy(promo = PromoEngine.withScriptAttemptUsed(ledger.promo, video.id))
+                        }) changed = true
+                }
+            }
+        }
+        return PromoRun(changed = changed, waiting = waiting, failure = failure, problem = problem)
     }
 
     // ---------------------------------------------------------------------------------------------

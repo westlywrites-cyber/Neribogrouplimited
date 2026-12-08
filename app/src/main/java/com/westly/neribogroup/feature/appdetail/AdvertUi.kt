@@ -29,6 +29,7 @@ import com.westly.neribogroup.data.AppData
 import com.westly.neribogroup.data.Advert
 import com.westly.neribogroup.data.AdvertEngine
 import com.westly.neribogroup.data.AdvertPlatform
+import com.westly.neribogroup.data.AdvertPreset
 import com.westly.neribogroup.data.AdvertStatus
 import com.westly.neribogroup.data.AdvertType
 import com.westly.neribogroup.data.ChannelRules
@@ -90,7 +91,9 @@ fun LazyListScope.advertsPageItems(
     onStartAdvert: (String, AdvertType, Channel, List<AdvertPlatform>, Int, Int) -> Unit,
     onStopAdvert: (String) -> Unit,
     /** Part C: the exact names of the Socials accounts added by the owner (one extra followers field each). */
-    extraPlatformNames: List<String> = emptyList()
+    extraPlatformNames: List<String> = emptyList(),
+    /** Ambassadors and the company's own accounts: one tap fills the name, the type and every platform's followers. */
+    presets: List<AdvertPreset> = emptyList()
 ) {
     val today = dayKey(now)
 
@@ -111,6 +114,7 @@ fun LazyListScope.advertsPageItems(
                 app = app,
                 now = now,
                 extraPlatformNames = extraPlatformNames,
+                presets = presets,
                 onDismiss = { showNew = false },
                 onStart = { name, type, channel, platforms, startIn, lasts ->
                     showNew = false
@@ -385,6 +389,7 @@ private fun NewAdvertDialog(
     app: AppData,
     now: Long,
     extraPlatformNames: List<String>,
+    presets: List<AdvertPreset>,
     onDismiss: () -> Unit,
     onStart: (String, AdvertType, Channel, List<AdvertPlatform>, Int, Int) -> Unit
 ) {
@@ -416,6 +421,32 @@ private fun NewAdvertDialog(
         title = "New advert",
         subtitle = "It costs nothing in the app. Followers decide how many users arrive."
     ) {
+        if (presets.isNotEmpty()) {
+            Text(
+                text = "Fill in from your ambassadors",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            for (preset in presets) {
+                val breakdown = preset.platforms.joinToString("  ") { it.name + " " + AdvertEngine.compactFollowers(it.followers) }
+                OutlinedButton(
+                    onClick = {
+                        name = preset.name.take(60)
+                        type = preset.type
+                        followerTexts = preset.platforms.associate { it.name to it.followers.toString() }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = preset.label + ": " + AdvertEngine.compactFollowers(preset.totalFollowers) +
+                            " followers\n" + breakdown
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (type == AdvertType.CELEBRITY) {
                 TintedButton(text = "Celebrity", onClick = { type = AdvertType.CELEBRITY }, modifier = Modifier.weight(1f))

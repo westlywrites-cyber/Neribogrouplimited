@@ -46,6 +46,10 @@ import com.westly.neribogroup.data.AppData
 import com.westly.neribogroup.data.Entry
 import com.westly.neribogroup.data.AdvertEngine
 import com.westly.neribogroup.data.AdvertPlatform
+import com.westly.neribogroup.data.AmbassadorRules
+import com.westly.neribogroup.data.OutreachRules
+import com.westly.neribogroup.data.PromoEngine
+import com.westly.neribogroup.data.PromoSource
 import com.westly.neribogroup.data.CampaignSize
 import com.westly.neribogroup.data.CaseGenerator
 import com.westly.neribogroup.data.CaseSkeleton
@@ -109,7 +113,7 @@ import kotlin.concurrent.thread
 import kotlin.random.Random
 
 /** The pages that open from the home screen tiles. */
-enum class Section { APPS, RENEWALS, STAFF, COSTS, PLAY, CASES, USD, SOCIALS, APPLE, PAYSTACK, DOCS, TOOLS, DEPLOY, STORAGE, STORAGE_ROOM }
+enum class Section { APPS, RENEWALS, STAFF, COSTS, PLAY, CASES, USD, SOCIALS, APPLE, PAYSTACK, DOCS, TOOLS, DEPLOY, STORAGE, STORAGE_ROOM, OUTREACH, AMBASSADORS, PROMO }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -568,6 +572,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val withApps = if (changed) current.copy(apps = apps) else current
                     val updated = SocialDice.applyComments(withApps, socialComments)
                     if (updated === current) {
+                        ok.set(true)
+                    } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                        ledger = updated
+                        onLocalChange()
+                        ok.set(true)
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
+            val finished = try {
+                latch.await(15, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                false
+            }
+            return finished && ok.get()
+        }
+
+        override fun applyPromoChange(build: (Ledger, Long) -> Ledger?): Boolean {
+            val latch = CountDownLatch(1)
+            val ok = AtomicReference(false)
+            mainHandler.post {
+                try {
+                    val current = ledger
+                    val updated = build(current, maxOf(System.currentTimeMillis(), current.casesClockMillis))
+                    if (updated == null || updated == current) {
                         ok.set(true)
                     } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
                         ledger = updated
@@ -1967,6 +1997,91 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (updated === app) return
         saveLedger(ledger.copy(apps = ledger.apps.map { if (it.id == appId) updated else it }))
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Outreach Mail, Brand Ambassadors and Promo Studio (all fictional; nothing is ever really sent)
+    // ---------------------------------------------------------------------------------------------
+
+    /** Saves an outreach email as "waiting" and puts Claude's job in the cloud at once. Null when saved, else the reason. */
+    fun sendOutreach(toName: String, toEmail: String, subject: String, body: String): String? {
+        val problem = OutreachRules.error(toName, toEmail, subject, body)
+        if (problem != null) return problem
+        val updated = OutreachRules.add(ledger.promo, toName, toEmail, subject, body, System.currentTimeMillis())
+        if (updated == ledger.promo) return "The email could not be saved."
+        saveLedger(ledger.copy(promo = updated))
+        runAiJobs()
+        return null
+    }
+
+    fun deleteOutreach(id: String) {
+        saveLedger(ledger.copy(promo = OutreachRules.delete(ledger.promo, id)))
+    }
+
+    fun retryOutreach(id: String) {
+        saveLedger(ledger.copy(promo = OutreachRules.retry(ledger.promo, id)))
+        runAiJobs()
+    }
+
+    /** The platform names an ambassador or advert may use (the six fixed ones, then the Socials accounts the owner added). */
+    fun promoPlatformNames(): List<String> = PromoEngine.allowedNames(ledger)
+
+    /** Null when saved, else the reason. [editingId] null = a new ambassador. */
+    fun saveAmbassador(editingId: String?, name: String, platforms: List<AdvertPlatform>, note: String): String? {
+        val names = PromoEngine.allowedNames(ledger)
+        val problem = AmbassadorRules.error(ledger.promo, editingId, name, platforms, names)
+        if (problem != null) return problem
+        val updated = AmbassadorRules.save(ledger.promo, editingId, name, platforms, note, names, System.currentTimeMillis())
+        if (updated == ledger.promo) return "The ambassador could not be saved."
+        saveLedger(ledger.copy(promo = updated))
+        return null
+    }
+
+    fun deleteAmbassador(id: String) {
+        saveLedger(ledger.copy(promo = AmbassadorRules.delete(ledger.promo, id)))
+    }
+
+    /** Null when saved, else the reason. Claude's script is asked for at once; the app's script is there already. */
+    fun addPromoVideo(
+        title: String,
+        brief: String,
+        lengthSeconds: Int,
+        source: PromoSource,
+        ambassadorId: String,
+        appIds: List<String>,
+        channels: List<Channel>,
+        startInDays: Int
+    ): String? {
+        val problem = PromoEngine.videoError(ledger, title, brief, lengthSeconds, source, ambassadorId, appIds, channels, startInDays)
+        if (problem != null) return problem
+        val updated = PromoEngine.addVideo(
+            ledger, title, brief, lengthSeconds, source, ambassadorId, appIds, channels, startInDays, System.currentTimeMillis()
+        )
+        if (updated === ledger) return "The video could not be saved."
+        saveLedger(updated)
+        runAiJobs()
+        return null
+    }
+
+    fun markPromoShot(id: String) {
+        saveLedger(ledger.copy(promo = PromoEngine.markShot(ledger.promo, id)))
+    }
+
+    fun deletePromoVideo(id: String) {
+        saveLedger(ledger.copy(promo = PromoEngine.deleteVideo(ledger.promo, id)))
+    }
+
+    fun retryPromoScript(id: String) {
+        saveLedger(ledger.copy(promo = PromoEngine.retryScript(ledger.promo, id)))
+        runAiJobs()
+    }
+
+    /** Starts the 30-day adverts of a video. Null when they started, else the reason. */
+    fun goLivePromo(id: String): String? {
+        val result = PromoEngine.goLive(ledger, id, System.currentTimeMillis())
+        if (result.error != null) return result.error
+        saveLedger(result.ledger)
+        return null
     }
 
     /** The extra advert platforms: one for every Socials account that is not one of the six fixed names. */

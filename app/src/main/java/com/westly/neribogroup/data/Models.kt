@@ -1072,7 +1072,9 @@ data class Ledger(
     /** Company documents, tools and the total storage the company has. */
     val assets: CompanyAssets = CompanyAssets(),
     /** Client Hosting: customers, their storage, price and renewal. */
-    val hosting: HostingData = HostingData()
+    val hosting: HostingData = HostingData(),
+    /** Outreach Mail, Brand Ambassadors and Promo Studio (all fictional). */
+    val promo: PromoData = PromoData()
 ) {
     /** Renewals that are inside a reminder stage or expired, soonest first. */
     fun renewalsNeedingAttention(now: Long): List<Renewal> =
