@@ -1340,8 +1340,12 @@ class AiJobEngine(
     private fun processPromo(host: AiJobHost, notices: MutableList<String>): PromoRun {
         val start = host.currentLedger()
         val mails = start.promo.outreach.filter { it.status == OutreachStatus.WAITING }
+        // Your later messages in a thread that Claude has not answered yet (the first email is already answered).
+        val turns = start.promo.outreach
+            .filter { it.status == OutreachStatus.REPLIED }
+            .flatMap { m -> m.followUps.filter { it.status == OutreachStatus.WAITING }.map { m to it } }
         val videos = start.promo.videos.filter { it.scriptWaiting }
-        if (mails.isEmpty() && videos.isEmpty()) return PromoRun()
+        if (mails.isEmpty() && turns.isEmpty() && videos.isEmpty()) return PromoRun()
 
         val rows = ArrayList<PromoRow>()
         for (statuses in listOf(listOf("pending", "claimed"), listOf("submitted"))) {
@@ -1351,7 +1355,7 @@ class AiJobEngine(
             if (r is ApiResult.Ok) {
                 rows.addAll(PromoAiRules.parseRows(r.json))
             } else {
-                return PromoRun(waiting = mails.size + videos.size, failure = r)
+                return PromoRun(waiting = mails.size + turns.size + videos.size, failure = r)
             }
         }
         val byKey = HashMap<String, PromoRow>()
@@ -1410,6 +1414,46 @@ class AiJobEngine(
                     // The cloud has this job but it is no longer open: the next try uses a new key.
                     if (host.applyPromoChange { ledger, _ ->
                             ledger.copy(promo = OutreachRules.withAttemptUsed(ledger.promo, mail.id))
+                        }) changed = true
+                }
+            }
+        }
+
+        for ((mail, turn) in turns) {
+            val row = byKey[PromoAiRules.followUpKey(mail.id, turn.id, turn.attempts + 1)]
+            if (row != null && row.status == "submitted") {
+                val check = PromoAiRules.checkReply(row.result)
+                if (check.ok) {
+                    val saved = host.applyPromoChange { ledger, now ->
+                        ledger.copy(
+                            promo = OutreachRules.withFollowUpReply(ledger.promo, mail.id, turn.id, check.name, check.body, now)
+                        )
+                    }
+                    if (saved) {
+                        markAppliedIds(listOf(row.id))
+                        changed = true
+                        notices.add("A reply came in from " + check.name + ".")
+                    } else {
+                        waiting++
+                    }
+                } else {
+                    rejectId(row.id, check.reason)
+                    if (host.applyPromoChange { ledger, _ ->
+                            ledger.copy(promo = OutreachRules.withFollowUpAttemptUsed(ledger.promo, mail.id, turn.id))
+                        }) changed = true
+                    waiting++
+                }
+            } else if (row != null) {
+                waiting++
+            } else if (published >= PromoAiRules.MAX_PUBLISH_PER_PASS) {
+                waiting++
+            } else {
+                published++
+                waiting++
+                val open = publish(PromoAiRules.buildFollowUpJob(host.currentLedger(), mail, turn, System.currentTimeMillis()))
+                if (open == false) {
+                    if (host.applyPromoChange { ledger, _ ->
+                            ledger.copy(promo = OutreachRules.withFollowUpAttemptUsed(ledger.promo, mail.id, turn.id))
                         }) changed = true
                 }
             }

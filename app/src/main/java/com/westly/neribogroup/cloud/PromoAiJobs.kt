@@ -4,6 +4,7 @@ import com.westly.neribogroup.data.AdvertEngine
 import com.westly.neribogroup.data.Channel
 import com.westly.neribogroup.data.Ledger
 import com.westly.neribogroup.data.OutreachEmail
+import com.westly.neribogroup.data.OutreachFollowUp
 import com.westly.neribogroup.data.OutreachRules
 import com.westly.neribogroup.data.PromoEngine
 import com.westly.neribogroup.data.PromoScene
@@ -51,6 +52,7 @@ object PromoAiRules {
     const val MAX_PUBLISH_PER_PASS = 20
 
     fun replyKey(id: String, attempt: Int): String = "outreach:$id:$attempt"
+    fun followUpKey(mailId: String, followUpId: String, attempt: Int): String = "outreach:$mailId:f$followUpId:$attempt"
     fun scriptKey(id: String, attempt: Int): String = "promo:$id:$attempt"
 
     private fun text(o: JSONObject, key: String): String = if (o.isNull(key)) "" else o.optString(key, "")
@@ -103,6 +105,21 @@ object PromoAiRules {
             "5. Do not mention that this is fictional, an exercise, an AI, a job, dice or any rule of the system. " +
             "6. Submit {replyName, body}. replyName is only the replier's name. body is the whole reply, 30 to 1500 letters."
 
+    const val FOLLOW_UP_INSTRUCTIONS =
+        "This is a fictional exercise. A company, Neribo Group Limited, is writing back and forth with one person. " +
+            "`earlierMessages` is the conversation so far, oldest first (from is company or person). `email` is the " +
+            "newest message from the company. You write the reply that this person would send back. " +
+            "1. You are the SAME person who wrote the earlier replies: use the same name (the person's name in " +
+            "earlierMessages), the same profession, skills, city and years of experience, and the same mood unless " +
+            "the new message gives a reason to change it. Never contradict what the person already said. " +
+            "2. Answer exactly what the newest message says or asks, in the order it asks. If it makes an offer, " +
+            "answer the offer (accept, ask a question about the details, negotiate politely or decline). If it asks " +
+            "for something, give a believable answer. Never ignore a question. " +
+            "3. Write a normal email: a greeting, 1 to 3 short paragraphs, a closing line, then the person's name. " +
+            "4. Do not write any email address, phone number, web address or the at sign anywhere. " +
+            "5. Do not mention that this is fictional, an exercise, an AI, a job, dice or any rule of the system. " +
+            "6. Submit {replyName, body}. replyName is only the replier's name. body is the whole reply, 30 to 1500 letters."
+
     fun replySchema(): JSONObject = JSONObject()
         .put("type", "object")
         .put("properties", JSONObject().put("replyName", str(2, 60)).put("body", str(30, 1500)))
@@ -121,6 +138,41 @@ object PromoAiRules {
             .put("instructions", REPLY_INSTRUCTIONS)
         return JSONObject()
             .put("dedupe_key", replyKey(mail.id, mail.attempts + 1))
+            .put("kind", REPLY_KIND)
+            .put("app_id", REPLY_APP_ID)
+            .put("day_key", dayKey(now))
+            .put("priority", PRIORITY)
+            .put("sort_order", 0)
+            .put("context", context)
+            .put("result_schema", replySchema())
+    }
+
+    /** The job for one later message of the owner in a thread. Claude gets the whole conversation so far. */
+    fun buildFollowUpJob(ledger: Ledger, mail: OutreachEmail, followUp: OutreachFollowUp, now: Long): JSONObject {
+        val ambassadors = JSONArray()
+        for (a in ledger.promo.ambassadors.take(5)) ambassadors.put(a.name)
+        val earlier = JSONArray()
+        earlier.put(JSONObject().put("from", "company").put("subject", mail.subject).put("body", mail.body))
+        if (mail.replyBody.isNotBlank()) {
+            earlier.put(JSONObject().put("from", "person").put("name", mail.replyName).put("body", mail.replyBody))
+        }
+        for (f in mail.followUps) {
+            if (f.id == followUp.id) break
+            if (f.status != com.westly.neribogroup.data.OutreachStatus.REPLIED) continue
+            earlier.put(JSONObject().put("from", "company").put("body", f.body))
+            earlier.put(JSONObject().put("from", "person").put("name", f.replyName).put("body", f.replyBody))
+        }
+        val who = if (mail.replyName.isNotBlank()) mail.replyName else OutreachRules.nameHint(mail)
+        val context = JSONObject()
+            .put("job", REPLY_KIND)
+            .put("company", ledger.company.name)
+            .put("recipient", JSONObject().put("nameHint", who))
+            .put("earlierMessages", earlier)
+            .put("email", JSONObject().put("subject", "Re: " + mail.subject).put("body", followUp.body))
+            .put("companyAmbassadors", ambassadors)
+            .put("instructions", FOLLOW_UP_INSTRUCTIONS)
+        return JSONObject()
+            .put("dedupe_key", followUpKey(mail.id, followUp.id, followUp.attempts + 1))
             .put("kind", REPLY_KIND)
             .put("app_id", REPLY_APP_ID)
             .put("day_key", dayKey(now))

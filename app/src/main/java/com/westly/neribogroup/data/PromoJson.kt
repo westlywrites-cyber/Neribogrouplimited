@@ -105,6 +105,52 @@ object PromoJson {
         .put("replyBody", m.replyBody)
         .put("replied", m.repliedMillis)
         .put("attempts", m.attempts)
+        .put("followUps", followUpsToJson(m.followUps))
+
+    private fun followUpsToJson(list: List<OutreachFollowUp>): JSONArray {
+        val array = JSONArray()
+        for (f in list) {
+            array.put(
+                JSONObject()
+                    .put("id", f.id)
+                    .put("body", f.body)
+                    .put("created", f.createdMillis)
+                    .put("status", f.status.name)
+                    .put("replyName", f.replyName)
+                    .put("replyBody", f.replyBody)
+                    .put("replied", f.repliedMillis)
+                    .put("attempts", f.attempts)
+            )
+        }
+        return array
+    }
+
+    private fun followUpsFromJson(array: JSONArray?): List<OutreachFollowUp> {
+        if (array == null) return emptyList()
+        val out = ArrayList<OutreachFollowUp>()
+        val seen = HashSet<String>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val id = o.optString("id", "")
+            val body = o.optString("body", "")
+            if (id.isEmpty() || body.isEmpty() || !seen.add(id)) continue
+            val status = runCatching { OutreachStatus.valueOf(o.optString("status", "WAITING")) }
+                .getOrDefault(OutreachStatus.WAITING)
+            out.add(
+                OutreachFollowUp(
+                    id = id,
+                    body = body,
+                    createdMillis = o.optLong("created"),
+                    status = status,
+                    replyName = o.optString("replyName", ""),
+                    replyBody = o.optString("replyBody", ""),
+                    repliedMillis = o.optLong("replied"),
+                    attempts = o.optInt("attempts", 0).coerceIn(0, OutreachRules.MAX_ATTEMPTS)
+                )
+            )
+        }
+        return out
+    }
 
     private fun mailFromJson(o: JSONObject): OutreachEmail? {
         val id = o.optString("id", "")
@@ -123,7 +169,8 @@ object PromoJson {
             replyName = o.optString("replyName", ""),
             replyBody = o.optString("replyBody", ""),
             repliedMillis = o.optLong("replied"),
-            attempts = o.optInt("attempts", 0).coerceIn(0, OutreachRules.MAX_ATTEMPTS)
+            attempts = o.optInt("attempts", 0).coerceIn(0, OutreachRules.MAX_ATTEMPTS),
+            followUps = followUpsFromJson(o.optJSONArray("followUps"))
         )
     }
 

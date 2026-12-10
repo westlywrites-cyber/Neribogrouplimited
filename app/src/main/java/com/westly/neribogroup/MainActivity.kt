@@ -680,6 +680,7 @@ private fun NeriboScreens(vm: AppViewModel, onExport: () -> Unit, onImport: () -
                 aiChecking = vm.aiRunning,
                 onCheck = { vm.runAiJobs() },
                 onSend = { name, email, subject, body -> vm.sendOutreach(name, email, subject, body) },
+                onReply = { id, body -> vm.replyOutreach(id, body) },
                 onDelete = { vm.deleteOutreach(it) },
                 onRetry = { vm.retryOutreach(it) },
                 onBack = { vm.openSection = null }

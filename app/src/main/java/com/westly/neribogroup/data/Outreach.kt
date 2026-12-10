@@ -6,6 +6,21 @@ import java.util.UUID
 enum class OutreachStatus { WAITING, REPLIED, FAILED }
 
 /**
+ * One of YOUR later messages in a thread (a reply to the person's reply) and the answer Claude writes to it.
+ * Fictional, like the first email: it is only saved.
+ */
+data class OutreachFollowUp(
+    val id: String = UUID.randomUUID().toString(),
+    val body: String,
+    val createdMillis: Long,
+    val status: OutreachStatus = OutreachStatus.WAITING,
+    val replyName: String = "",
+    val replyBody: String = "",
+    val repliedMillis: Long = 0L,
+    val attempts: Int = 0
+)
+
+/**
  * One outreach email. It is NEVER really sent: it is only saved, and at a later roll Claude writes the reply
  * that the person would send back. Everything here is fictional.
  */
@@ -22,7 +37,9 @@ data class OutreachEmail(
     val replyBody: String = "",
     val repliedMillis: Long = 0L,
     /** How many of Claude's answers were refused so far (0 to 3). The next job key depends on it. */
-    val attempts: Int = 0
+    val attempts: Int = 0,
+    /** Your later messages in this thread, oldest first, each with its own reply. Empty for a one-message email. */
+    val followUps: List<OutreachFollowUp> = emptyList()
 )
 
 object OutreachRules {
@@ -32,6 +49,8 @@ object OutreachRules {
     const val MAX_SUBJECT = 120
     const val MAX_BODY = 2000
     const val MAX_NAME = 60
+    /** At most this many later messages of yours in one thread. */
+    const val MAX_FOLLOW_UPS = 20
 
     const val DEFAULT_SUBJECT = "Hello from Neribo Group Limited"
 
@@ -92,7 +111,7 @@ object OutreachRules {
         if (list.size > MAX_KEPT) {
             // Drop the oldest finished ones first; a waiting email is never dropped.
             val overflow = list.size - MAX_KEPT
-            val dropIds = list.asReversed().filter { it.status != OutreachStatus.WAITING }.take(overflow).map { it.id }.toSet()
+            val dropIds = list.asReversed().filter { !isBusy(it) }.take(overflow).map { it.id }.toSet()
             list = list.filter { it.id !in dropIds }
         }
         return data.copy(outreach = list)
@@ -100,10 +119,105 @@ object OutreachRules {
 
     fun delete(data: PromoData, id: String): PromoData = data.copy(outreach = data.outreach.filter { it.id != id })
 
-    /** "Try again" after FAILED: waits for Claude once more. */
+    /** True while Claude still owes an answer in this thread (the first email or a later message). */
+    fun isBusy(mail: OutreachEmail): Boolean =
+        mail.status == OutreachStatus.WAITING || mail.followUps.any { it.status == OutreachStatus.WAITING }
+
+    /** True when something in this thread could not be answered. */
+    fun isFailed(mail: OutreachEmail): Boolean =
+        mail.status == OutreachStatus.FAILED || mail.followUps.any { it.status == OutreachStatus.FAILED }
+
+    /** The Reply button is shown only when the person has answered everything so far. */
+    fun canReply(mail: OutreachEmail): Boolean =
+        mail.status == OutreachStatus.REPLIED &&
+            mail.followUps.all { it.status == OutreachStatus.REPLIED } &&
+            mail.followUps.size < MAX_FOLLOW_UPS
+
+    fun followUpError(body: String): String? {
+        if (body.trim().length < 3) return "Type your message (at least 3 letters)."
+        if (body.trim().length > MAX_BODY) return "The message can have at most $MAX_BODY letters."
+        return null
+    }
+
+    /** Adds your reply to a thread as WAITING. Returns [data] unchanged when it is not allowed. */
+    fun addFollowUp(data: PromoData, mailId: String, body: String, now: Long): PromoData {
+        if (followUpError(body) != null) return data
+        var added = false
+        val list = data.outreach.map {
+            if (it.id == mailId && canReply(it)) {
+                added = true
+                it.copy(followUps = it.followUps + OutreachFollowUp(body = body.trim(), createdMillis = now))
+            } else {
+                it
+            }
+        }
+        return if (added) data.copy(outreach = list) else data
+    }
+
+    /** "Try again" after FAILED: waits for Claude once more (the first email and any later message that failed). */
     fun retry(data: PromoData, id: String): PromoData = data.copy(
         outreach = data.outreach.map {
-            if (it.id == id && it.status == OutreachStatus.FAILED) it.copy(status = OutreachStatus.WAITING, attempts = 0) else it
+            if (it.id != id) {
+                it
+            } else {
+                val first = if (it.status == OutreachStatus.FAILED) it.copy(status = OutreachStatus.WAITING, attempts = 0) else it
+                first.copy(
+                    followUps = first.followUps.map { f ->
+                        if (f.status == OutreachStatus.FAILED) f.copy(status = OutreachStatus.WAITING, attempts = 0) else f
+                    }
+                )
+            }
+        }
+    )
+
+    /** One of Claude's answers to a later message was refused (or its job is gone): new job key, or FAILED. */
+    fun withFollowUpAttemptUsed(data: PromoData, mailId: String, followUpId: String): PromoData = data.copy(
+        outreach = data.outreach.map { m ->
+            if (m.id != mailId) {
+                m
+            } else {
+                m.copy(
+                    followUps = m.followUps.map {
+                        if (it.id != followUpId || it.status != OutreachStatus.WAITING) {
+                            it
+                        } else {
+                            val used = it.attempts + 1
+                            if (used >= MAX_ATTEMPTS) it.copy(attempts = used, status = OutreachStatus.FAILED) else it.copy(attempts = used)
+                        }
+                    }
+                )
+            }
+        }
+    )
+
+    /** Puts Claude's answer to a later message in. Nothing changes when it is not WAITING any more. */
+    fun withFollowUpReply(
+        data: PromoData,
+        mailId: String,
+        followUpId: String,
+        replyName: String,
+        replyBody: String,
+        now: Long
+    ): PromoData = data.copy(
+        outreach = data.outreach.map { m ->
+            if (m.id != mailId) {
+                m
+            } else {
+                m.copy(
+                    followUps = m.followUps.map {
+                        if (it.id == followUpId && it.status == OutreachStatus.WAITING) {
+                            it.copy(
+                                status = OutreachStatus.REPLIED,
+                                replyName = replyName.trim(),
+                                replyBody = replyBody.trim(),
+                                repliedMillis = now
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                )
+            }
         }
     )
 

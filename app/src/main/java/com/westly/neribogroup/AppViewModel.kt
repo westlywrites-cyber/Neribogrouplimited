@@ -2014,6 +2014,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return null
     }
 
+    /** Saves your reply in a thread as "waiting" and puts Claude's job in the cloud at once. Null when saved, else the reason. */
+    fun replyOutreach(mailId: String, body: String): String? {
+        val problem = OutreachRules.followUpError(body)
+        if (problem != null) return problem
+        val updated = OutreachRules.addFollowUp(ledger.promo, mailId, body, System.currentTimeMillis())
+        if (updated == ledger.promo) return "The reply could not be saved."
+        saveLedger(ledger.copy(promo = updated))
+        runAiJobs()
+        return null
+    }
+
     fun deleteOutreach(id: String) {
         saveLedger(ledger.copy(promo = OutreachRules.delete(ledger.promo, id)))
     }
