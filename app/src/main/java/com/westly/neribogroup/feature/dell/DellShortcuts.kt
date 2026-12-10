@@ -62,10 +62,10 @@ fun dellShortcuts(ledger: Ledger, appIconFile: (String) -> File): List<DellShort
     }
     list.add(DellShortcut("sec:" + Section.STORAGE.name, "Storage", R.drawable.dell_ic_storage))
     list.add(DellShortcut("sec:" + Section.STORAGE_ROOM.name, "Storage room", R.drawable.dell_ic_room))
-    // Outreach Mail, Brand Ambassadors and Promo Studio. They reuse existing pictures until their own are added.
-    list.add(DellShortcut("sec:" + Section.OUTREACH.name, "Outreach Mail", R.drawable.dell_ic_docs))
-    list.add(DellShortcut("sec:" + Section.AMBASSADORS.name, "Brand Ambassadors", R.drawable.dell_ic_staff))
-    list.add(DellShortcut("sec:" + Section.PROMO.name, "Promo Studio", R.drawable.dell_ic_play))
+    // Outreach Mail, Brand Ambassadors and Promo Studio, each with its own picture.
+    list.add(DellShortcut("sec:" + Section.OUTREACH.name, "Outreach Mail", R.drawable.dell_ic_outreach))
+    list.add(DellShortcut("sec:" + Section.AMBASSADORS.name, "Brand Ambassadors", R.drawable.dell_ic_ambassadors))
+    list.add(DellShortcut("sec:" + Section.PROMO.name, "Promo Studio", R.drawable.dell_ic_promo))
     for (app in ledger.apps) {
         list.add(
             DellShortcut(

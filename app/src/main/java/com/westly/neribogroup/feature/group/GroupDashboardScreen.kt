@@ -497,6 +497,30 @@ fun GroupDashboardScreen(
                             onClick = { onOpenSection(Section.STORAGE) }
                         )
                     }
+                    item {
+                        SectionTile(
+                            title = "Outreach Mail",
+                            subtitle = countLabel(shown.promo.outreach.size, "email", "emails"),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onOpenSection(Section.OUTREACH) }
+                        )
+                    }
+                    item {
+                        SectionTile(
+                            title = "Brand Ambassadors",
+                            subtitle = countLabel(shown.promo.ambassadors.size, "ambassador", "ambassadors"),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onOpenSection(Section.AMBASSADORS) }
+                        )
+                    }
+                    item {
+                        SectionTile(
+                            title = "Promo Studio",
+                            subtitle = countLabel(shown.promo.videos.size, "video", "videos"),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onOpenSection(Section.PROMO) }
+                        )
+                    }
                     // The Storage room and the Dell office are their own apps now (Storage Room and NCO), so this
                     // app has no tile for them.
                 }
