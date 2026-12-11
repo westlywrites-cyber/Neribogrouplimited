@@ -121,6 +121,11 @@ object SolarStore {
         return done
     }
 
+    fun setSwitches(context: Context, nepa: Boolean, solar: Boolean) {
+        update(context) { sim, s, now -> sim.setSwitches(s, nepa, solar, now) }
+        reschedule(context)
+    }
+
     fun refill(context: Context, litres: Double): Double {
         val added = update(context) { sim, s, now -> sim.refill(s, litres, now) }
         reschedule(context)
@@ -148,6 +153,8 @@ object SolarStore {
             .put("gen", s.generatorOn).put("diesel", s.dieselLitres).put("cut", s.batteryCut)
             .put("low", s.lowRung).put("grid", s.grid).put("dark", s.dark)
             .put("events", events).put("outages", cuts)
+            .put("nepaOn", s.nepaOn).put("solarOn", s.solarOn).put("meter", s.meterKwh)
+            .put("month", s.meterMonth).put("lastBill", s.lastBillKwh)
             .toString()
     }
 
@@ -162,7 +169,12 @@ object SolarStore {
             batteryCut = o.getBoolean("cut"),
             lowRung = o.getBoolean("low"),
             grid = o.getBoolean("grid"),
-            dark = o.getBoolean("dark")
+            dark = o.getBoolean("dark"),
+            nepaOn = o.optBoolean("nepaOn", true),
+            solarOn = o.optBoolean("solarOn", true),
+            meterKwh = o.optDouble("meter", 0.0),
+            meterMonth = o.optInt("month", 0),
+            lastBillKwh = o.optDouble("lastBill", 0.0)
         )
         val events = o.getJSONArray("events")
         for (i in 0 until events.length()) {

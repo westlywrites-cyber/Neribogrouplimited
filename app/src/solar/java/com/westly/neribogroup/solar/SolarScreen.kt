@@ -1,5 +1,14 @@
 package com.westly.neribogroup.solar
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextAlign
 import android.content.Context
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -120,7 +129,7 @@ fun SolarScreen(
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B1218))) {
         val s = shown
         if (s == null) {
-            Text("Opening Solar Room…", color = Color.White, modifier = Modifier.systemBarsPadding().padding(24.dp))
+            Text("Opening Electrical Room…", color = Color.White, modifier = Modifier.systemBarsPadding().padding(24.dp))
         } else {
             Column(
                 modifier = Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())
@@ -128,10 +137,20 @@ fun SolarScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "Solar Room", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                    "Electrical Room", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
-                RoomPicture(s.view)
+                RoomPicture(s.view) { i ->
+                    act {
+                        val v = s.view
+                        when (i) {
+                            0 -> SolarStore.setSwitches(context, !v.nepaOn, v.solarOn)
+                            1 -> SolarStore.setSwitches(context, v.nepaOn, !v.solarOn)
+                            else -> SolarStore.setGenerator(context, !v.generatorOn)
+                        }
+                    }
+                }
+                MeterCard(s.view)
                 StatusCard(s.view)
                 BatteryCard(s)
                 GeneratorCard(
@@ -152,65 +171,73 @@ fun SolarScreen(
 private fun isNight(minute: Int) = minute < 6 * 60 + 30 || minute >= 18 * 60 + 45
 
 private fun pictureFor(view: SolarNow): Int = when {
-    view.solarOff -> R.drawable.solar_off
-    !view.grid && view.batteryPercent <= 20 -> R.drawable.solar_low
-    isNight(view.minuteOfDay) -> if (view.grid) R.drawable.solar_night_grid else R.drawable.solar_night_battery
-    view.weather == Weather.SUNNY -> R.drawable.solar_day_sunny
-    else -> R.drawable.solar_day_rain
+    !view.roomPowered -> R.drawable.elec_dark
+    isNight(view.minuteOfDay) -> R.drawable.elec_night
+    else -> R.drawable.elec_day
 }
 
-/** The photo of the battery room, with moving dots on the cables to show which way the power goes. */
-@Composable
-private fun RoomPicture(view: SolarNow) {
-    val move = rememberInfiniteTransition(label = "flow")
-    val step by move.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "step"
-    )
-    val pulse by move.animateFloat(
-        initialValue = 0.10f, targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse"
-    )
-    Box(modifier = Modifier.fillMaxWidth().aspectRatio(1.5f)) {
-        Image(
-            painter = painterResource(pictureFor(view)),
-            contentDescription = "Battery room with two inverters on the wall and 24 batteries in six racks",
-            contentScale = ContentScale.FillBounds,
-            modifier = Modifier.fillMaxSize()
-        )
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            // Places are measured on the 1536 x 1024 photos.
-            val sx = size.width / 1536f
-            val sy = size.height / 1024f
-            // The "off" photo was taken by day: darken it at night.
-            if (view.solarOff && isNight(view.minuteOfDay)) drawRect(Color.Black.copy(alpha = 0.6f))
+private fun naira(kwh: Double) = "₦" + String.format(Locale.US, "%,.0f", kwh * 209.50 * 1.075)
 
-            val flow = view.batteryFlowKw
-            if (flow > 0.2 || flow < -0.2) {
-                val charging = flow > 0
-                val colour = if (charging) Good else Warn
-                for (x in listOf(593f, 666f, 693f, 860f, 925f, 951f)) {
-                    for (i in 0 until 3) {
-                        val part = (step + i) / 3f
-                        val y = if (charging) 335f + 122f * part else 457f - 122f * part
-                        drawCircle(colour, radius = 6f * sx, center = Offset(x * sx, y * sy))
-                    }
-                }
+/** The room and its close-ups. Readings and switch states are drawn on the photos. */
+@Composable
+private fun RoomPicture(view: SolarNow, onSwitch: (Int) -> Unit) {
+    var tab by remember { mutableStateOf(0) }
+    val names = listOf("Room", "Meter", "Switches", "Inverters", "Batteries", "Generator")
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+        names.forEachIndexed { i, name ->
+            Text(
+                name, color = if (i == tab) Good else Color.White, fontSize = 14.sp,
+                modifier = Modifier.clickable { tab = i }.padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.5f)) {
+        val w = maxWidth
+        val h = maxHeight
+        val picture = when (tab) {
+            1 -> R.drawable.elec_meter
+            2 -> R.drawable.elec_panel
+            3 -> R.drawable.elec_inv
+            4 -> R.drawable.elec_batt
+            5 -> R.drawable.elec_gen
+            else -> pictureFor(view)
+        }
+        Image(painterResource(picture), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (tab == 1) {
+            Column(
+                Modifier.offset(w * 0.36f, h * 0.25f).size(w * 0.29f, h * 0.27f),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(String.format(Locale.US, "%.1f kWh", view.meterKwh), color = Good, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(naira(view.meterKwh), color = Color.White, fontSize = 13.sp)
+                Text(if (view.grid && view.nepaOn) "COUNTING" else "STOPPED", color = Warn, fontSize = 10.sp)
             }
-            if (!view.solarOff) {
-                val glow = if (!view.grid && view.batteryPercent <= 20) Bad else Good
-                for (x in listOf(633f, 898f)) {
-                    val center = Offset(x * sx, 181f * sy)
-                    drawCircle(
-                        Brush.radialGradient(
-                            listOf(glow.copy(alpha = pulse), Color.Transparent), center = center, radius = 85f * sx
-                        ),
-                        radius = 85f * sx, center = center
-                    )
-                }
+        }
+        if (tab == 2) {
+            val states = listOf("NEPA" to view.nepaOn, "SOLAR" to view.solarOn, "GEN" to view.generatorOn)
+            val centres = listOf(0.279f, 0.473f, 0.665f)
+            states.forEachIndexed { i, (name, on) ->
+                val x = w * centres[i]
+                Box(Modifier.offset(x - 7.dp, h * 0.276f - 7.dp).size(14.dp).background(if (on) Good else Bad, CircleShape))
+                Box(Modifier.offset(x - 32.dp, h * 0.38f).size(64.dp, h * 0.30f).clickable { onSwitch(i) })
+                Text(
+                    name + if (on) " ON" else " OFF", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center, modifier = Modifier.offset(x - 36.dp, h * 0.70f).width(72.dp)
+                )
             }
         }
     }
+    if (tab == 2) Line("  Tap a switch to turn it on or off.")
+}
+
+@Composable
+private fun MeterCard(view: SolarNow) = Panel {
+    Title("NEPA meter (Band A, postpaid)")
+    Line(String.format(Locale.US, "This month: %.1f kWh", view.meterKwh))
+    Line("Bill so far with VAT: " + naira(view.meterKwh))
+    if (view.lastBillKwh > 0) Line("Last month: " + naira(view.lastBillKwh))
+    if (view.grid && !view.nepaOn) Line("Light is available, but NEPA is switched off.", Warn)
+    if (!view.roomPowered) Line("No supply. The server room is on UPS for 5 minutes. Switch a source on.", Bad)
 }
 
 @Composable
@@ -236,10 +263,10 @@ private fun clock(minute: Int) = String.format(Locale.US, "%02d:%02d", minute / 
 @Composable
 private fun StatusCard(view: SolarNow) = Panel {
     val (text, color) = when {
-        view.grid -> "NEPA is on. Solar is not supplying." to Good
-        view.solarOff && view.generatorOn -> "No NEPA. Solar is off. Generator is running." to Warn
-        view.solarOff -> "No NEPA. Solar is off." to Bad
-        else -> "No NEPA. Solar is supplying." to Warn
+        view.grid && view.nepaOn -> "NEPA is on. Solar is not supplying." to Good
+        view.solarOff && view.generatorOn -> "Solar is not supplying. Generator is running." to Warn
+        view.solarOff -> "Nothing is supplying." to Bad
+        else -> "Solar is supplying." to Warn
     }
     Text(text, color = color, fontWeight = FontWeight.Bold, fontSize = 17.sp)
     Line(view.weather.label + " · " + clock(view.minuteOfDay))
@@ -289,7 +316,7 @@ private fun GeneratorCard(s: Shown, onSwitch: (Boolean) -> Unit, onRefill: (Doub
         String.format(Locale.US, "%.1f of %.0f litres · ", s.diesel, SolarSim.TANK_LITRES) +
             hours(s.diesel / SolarSim.BURN_PER_HOUR) + " of running left"
     )
-    if (on && s.view.grid) Line("NEPA is back. Turn the generator off to save diesel.", Warn)
+    if (on && s.view.grid && s.view.nepaOn) Line("NEPA is back. Turn the generator off to save diesel.", Warn)
     Button(onClick = { onSwitch(!on) }, enabled = on || s.diesel > 0.0, modifier = Modifier.fillMaxWidth()) {
         Text(if (on) "Turn generator OFF" else if (s.diesel > 0.0) "Turn generator ON" else "No diesel: refill first")
     }
@@ -332,7 +359,7 @@ private fun GeneratorCard(s: Shown, onSwitch: (Boolean) -> Unit, onRefill: (Doub
 private fun ServerCard(view: SolarNow) = Panel {
     Title("Server room")
     if (view.roomPowered) {
-        Line("Has power from " + if (view.grid) "NEPA" else if (view.generatorOn) "the generator" else "solar", Good)
+        Line("Has power from " + if (view.grid && view.nepaOn) "NEPA" else if (view.generatorOn) "the generator" else "solar", Good)
     } else {
         Line("NO POWER. The UPS gives 5 minutes. Turn on the generator.", Bad)
     }
@@ -387,7 +414,7 @@ private fun AlarmCard(
         Line("Alarms may ring late.", Warn)
         Button(onClick = onExactSettings) { Text("Allow exact alarms") }
     }
-    Line("If alarms are late when the app is closed, set Battery to Unrestricted for Solar Room.")
+    Line("If alarms are late when the app is closed, set Battery to Unrestricted for Electrical Room.")
     OutlinedButton(onClick = onBatterySettings) { Text("Open app settings") }
     Line("Test the sounds (they play at your alarm volume):")
     OutlinedButton(onClick = { SolarAlarms.test(context, 0) }) { Text("NEPA brought light") }

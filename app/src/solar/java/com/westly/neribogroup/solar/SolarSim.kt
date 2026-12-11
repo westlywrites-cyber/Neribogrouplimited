@@ -92,6 +92,11 @@ data class SolarState(
     var lowRung: Boolean = false,
     var grid: Boolean = false,
     var dark: Boolean = false,
+    var nepaOn: Boolean = true,
+    var solarOn: Boolean = true,
+    var meterKwh: Double = 0.0,
+    var meterMonth: Int = 0,
+    var lastBillKwh: Double = 0.0,
     val events: MutableList<SolarEvent> = mutableListOf(),
     val outages: MutableList<Outage> = mutableListOf()
 ) {
@@ -113,7 +118,11 @@ data class SolarNow(
     /** True when the batteries have reached their protection level and stopped. */
     val solarOff: Boolean,
     val generatorOn: Boolean,
-    val roomPowered: Boolean
+    val roomPowered: Boolean,
+    val nepaOn: Boolean,
+    val solarOn: Boolean,
+    val meterKwh: Double,
+    val lastBillKwh: Double
 )
 
 class SolarSim(
@@ -172,6 +181,20 @@ class SolarSim(
         val to = min(limit, (Math.floorDiv(from, MINUTE) + 1) * MINUTE)
         val hours = (to - from) / 3_600_000.0
 
+        val month = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC")).run {
+            timeInMillis = from + zoneOffset
+            get(java.util.Calendar.YEAR) * 12 + get(java.util.Calendar.MONTH)
+        }
+        if (month != state.meterMonth) {
+            if (state.meterMonth != 0) {
+                state.lastBillKwh = state.meterKwh
+                state.meterKwh = 0.0
+            }
+            state.meterMonth = month
+        }
+        // The meter counts only while NEPA is really supplying.
+        if (state.nepaOn && plan(state, from).nepaAt(minuteOfDay(from))) state.meterKwh += loadKw(from) * hours
+
         val flow = batteryFlow(state, from)
         state.batteryKwh = (state.batteryKwh + (if (flow > 0) flow * 0.95 else flow / 0.95) * hours)
             .coerceIn(0.0, plant.batteryKwh)
@@ -196,9 +219,10 @@ class SolarSim(
     private fun batteryFlow(state: SolarState, millis: Long): Double {
         val panels = panelKw(state, millis)
         // NEPA runs the building: the panels only charge the batteries.
-        if (plan(state, millis).nepaAt(minuteOfDay(millis))) return min(panels, plant.inverterKw)
+        if (state.nepaOn && plan(state, millis).nepaAt(minuteOfDay(millis))) return min(panels, plant.inverterKw)
         val net = panels - demandKw(state, millis)
         if (net >= 0) return net
+        if (!state.solarOn) return panels
         // Batteries stopped to protect them: the panels keep the server room first, and charge with the rest.
         if (state.batteryCut) return if (panels >= plant.serverKw) panels - plant.serverKw else panels
         return max(net, -plant.inverterKw)
@@ -215,14 +239,17 @@ class SolarSim(
             state.grid = grid
             add(state, at, if (grid) SolarEventKind.NEPA_BACK else SolarEventKind.NEPA_GONE)
         }
-        if (grid || level >= LOW_LEVEL + 0.05) {
+        val used = grid && state.nepaOn
+        if (used) state.generatorOn = false
+        if (used || !state.solarOn || level >= LOW_LEVEL + 0.05) {
             state.lowRung = false
         } else if (level <= LOW_LEVEL && !state.lowRung) {
             state.lowRung = true
             add(state, at, SolarEventKind.BATTERY_LOW)
         }
 
-        val dark = !grid && !state.generatorOn && state.batteryCut && panelKw(state, at) < plant.serverKw
+        val dark = !used && !state.generatorOn &&
+            (!state.solarOn || (state.batteryCut && panelKw(state, at) < plant.serverKw))
         if (dark != state.dark) {
             state.dark = dark
             if (dark) {
@@ -251,6 +278,14 @@ class SolarSim(
         return true
     }
 
+    /** NEPA and solar switches stay as they are left. */
+    fun setSwitches(state: SolarState, nepa: Boolean, solar: Boolean, now: Long) {
+        advance(state, now)
+        state.nepaOn = nepa
+        state.solarOn = solar
+        evaluate(state, state.lastMillis)
+    }
+
     /** Adds diesel and returns the litres that fitted in the tank. */
     fun refill(state: SolarState, litres: Double, now: Long): Double {
         advance(state, now)
@@ -263,7 +298,8 @@ class SolarSim(
     fun now(state: SolarState): SolarNow {
         val at = state.lastMillis
         val panels = panelKw(state, at)
-        val supplying = !state.grid && (!state.batteryCut || panels >= plant.serverKw)
+        val used = state.grid && state.nepaOn
+        val supplying = !used && state.solarOn && (!state.batteryCut || panels >= plant.serverKw)
         return SolarNow(
             grid = state.grid,
             weather = plan(state, at).weather,
@@ -273,9 +309,13 @@ class SolarSim(
             batteryFlowKw = batteryFlow(state, at).let { if (it > 0 && state.batteryKwh >= plant.batteryKwh - 0.01) 0.0 else it },
             batteryPercent = (state.batteryKwh / plant.batteryKwh * 100.0 + 0.5).toInt().coerceIn(0, 100),
             solarSupplying = supplying,
-            solarOff = !state.grid && !supplying,
+            solarOff = !used && !supplying,
             generatorOn = state.generatorOn,
-            roomPowered = !state.dark
+            roomPowered = !state.dark,
+            nepaOn = state.nepaOn,
+            solarOn = state.solarOn,
+            meterKwh = state.meterKwh,
+            lastBillKwh = state.lastBillKwh
         )
     }
 
