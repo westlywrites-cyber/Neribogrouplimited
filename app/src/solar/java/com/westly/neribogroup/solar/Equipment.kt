@@ -41,7 +41,15 @@ object Equipment {
         val inverters = rating(of("Inverter"), KW)
         val generator = of("Generator").firstOrNull()
         val fallback = Plant()
+        // An older Storage Room sends only the solar parts: keep the built-in load figures then.
+        val solarOnly = listOf("solar panel", "battery", "inverter", "generator")
+        val hasLoads = list.any { it.category.trim().lowercase() !in solarOnly }
+        val serverKw = list.filter { alwaysOn(it) }.sumOf { watts(it) * it.quantity } / 1000.0
+        val officeKw = list.filterNot { alwaysOn(it) }.sumOf { watts(it) * it.quantity } / 1000.0
         val plant = Plant(
+            serverKw = if (hasLoads) serverKw else fallback.serverKw,
+            officeKw = if (hasLoads) officeKw else fallback.officeKw,
+            nightKw = if (hasLoads) 0.0 else fallback.nightKw,
             panelKwp = panels?.let { it.first / 1000.0 } ?: fallback.panelKwp,
             batteryKwh = batteries?.first ?: fallback.batteryKwh,
             inverterKw = inverters?.first ?: fallback.inverterKw
@@ -57,6 +65,43 @@ object Equipment {
             generatorText = generator?.name ?: "Generator",
             fromList = panels != null && batteries != null && inverters != null
         )
+    }
+
+    private val USES = Regex("uses\\s+(\\d+(?:\\.\\d+)?)\\s*W(?![a-zA-Z])", RegexOption.IGNORE_CASE)
+    private val HP = Regex("(\\d+(?:\\.\\d+)?)\\s*HP(?![a-zA-Z])", RegexOption.IGNORE_CASE)
+
+    /** Typical running watts of ONE item. "Uses 150 W" written in the specs wins. */
+    private fun watts(item: Gear): Double {
+        USES.find(item.specs)?.let { return it.groupValues[1].toDouble() }
+        val text = item.name + " " + item.model + " " + item.specs
+        return when (item.category.trim().lowercase()) {
+            "laptop" -> 45.0
+            "monitor" -> 20.0
+            "air conditioner" -> 800.0 * (HP.find(text)?.groupValues?.get(1)?.toDoubleOrNull() ?: 1.0)
+            "server" -> 250.0
+            "drive box" -> 150.0
+            "storage drive" -> if (text.contains("SSD", true) || text.contains("NVMe", true)) 0.0 else 8.0
+            "graphics card" -> 350.0
+            "processor" -> 65.0
+            "motherboard" -> 50.0
+            "router" -> 15.0
+            "internet" -> 100.0
+            "cctv" -> 50.0
+            "printer" -> 50.0
+            else -> 0.0
+        }
+    }
+
+    private val ALWAYS = listOf(
+        "server", "drive box", "storage drive", "graphics card", "processor", "motherboard",
+        "router", "internet", "cctv"
+    )
+
+    /** On day and night: server and network gear, CCTV, and anything named for a server. */
+    private fun alwaysOn(item: Gear): Boolean {
+        val category = item.category.trim().lowercase()
+        if (category == "laptop" || category == "monitor") return false
+        return category in ALWAYS || item.name.contains("server", true)
     }
 
     /** Used until the list can be read. */

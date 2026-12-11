@@ -72,7 +72,13 @@ data class Outage(val start: Long, val end: Long)
 data class Plant(
     val panelKwp: Double = 40.15,
     val batteryKwh: Double = 122.88,
-    val inverterKw: Double = 40.0
+    val inverterKw: Double = 40.0,
+    /** Always on. */
+    val serverKw: Double = 2.5,
+    /** Added in weekday working hours. */
+    val officeKw: Double = 9.5,
+    /** Office things left on at other times. */
+    val nightKw: Double = 2.0
 )
 
 /** Everything that is saved. */
@@ -141,8 +147,8 @@ class SolarSim(
         val minute = minuteOfDay(millis)
         // Day 0 (1 January 1970) was a Thursday.
         val weekday = Math.floorMod(day(millis) + 3, 7L)
-        val office = if (minute >= 8 * 60 && minute < 18 * 60) (if (weekday < 5) 9.5 else 3.5) else 2.0
-        return SERVER_ROOM_KW + office
+        val office = if (minute >= 8 * 60 && minute < 18 * 60) (if (weekday < 5) plant.officeKw else plant.officeKw * 0.35) else plant.nightKw
+        return plant.serverKw + office
     }
 
     fun start(seed: Long, now: Long): SolarState {
@@ -194,7 +200,7 @@ class SolarSim(
         val net = panels - demandKw(state, millis)
         if (net >= 0) return net
         // Batteries stopped to protect them: the panels keep the server room first, and charge with the rest.
-        if (state.batteryCut) return if (panels >= SERVER_ROOM_KW) panels - SERVER_ROOM_KW else panels
+        if (state.batteryCut) return if (panels >= plant.serverKw) panels - plant.serverKw else panels
         return max(net, -plant.inverterKw)
     }
 
@@ -216,7 +222,7 @@ class SolarSim(
             add(state, at, SolarEventKind.BATTERY_LOW)
         }
 
-        val dark = !grid && !state.generatorOn && state.batteryCut && panelKw(state, at) < SERVER_ROOM_KW
+        val dark = !grid && !state.generatorOn && state.batteryCut && panelKw(state, at) < plant.serverKw
         if (dark != state.dark) {
             state.dark = dark
             if (dark) {
@@ -257,7 +263,7 @@ class SolarSim(
     fun now(state: SolarState): SolarNow {
         val at = state.lastMillis
         val panels = panelKw(state, at)
-        val supplying = !state.grid && (!state.batteryCut || panels >= SERVER_ROOM_KW)
+        val supplying = !state.grid && (!state.batteryCut || panels >= plant.serverKw)
         return SolarNow(
             grid = state.grid,
             weather = plan(state, at).weather,
@@ -291,7 +297,6 @@ class SolarSim(
         const val BURN_PER_HOUR = 2.5
         const val LOW_DIESEL = 5.0
         const val GENERATOR_KW = 8.0
-        const val SERVER_ROOM_KW = 2.5
         const val LOW_LEVEL = 0.20
         const val CUT_LEVEL = 0.10
         const val RESTART_LEVEL = 0.25
