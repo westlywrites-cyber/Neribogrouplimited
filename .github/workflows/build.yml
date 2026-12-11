@@ -83,3 +83,10 @@ jobs:
           name: StorageRoom-signed-apk
           path: app/build/outputs/apk/room/release/*.apk
           retention-days: 1
+
+      - name: Upload Solar Room APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SolarRoom-signed-apk
+          path: app/build/outputs/apk/solar/release/*.apk
+          retention-days: 1
