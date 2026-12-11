@@ -1,6 +1,7 @@
 package com.westly.neribogroup.feature.storageroom
 
 import android.content.Context
+import com.westly.neribogroup.BuildConfig
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -17,7 +18,12 @@ import java.io.File
 enum class PowerPhase { ON, SHUTTING, OFF, BOOTING }
 
 /** What the server is doing at one moment. [elapsed] is the seconds since the shutdown or start-up began. */
-data class PowerView(val phase: PowerPhase, val elapsed: Int) {
+data class PowerView(
+    val phase: PowerPhase,
+    val elapsed: Int,
+    /** True while the shutdown that is running was caused by a power cut (the UPS is holding the server). */
+    val byCut: Boolean = false
+) {
     val busy: Boolean get() = phase == PowerPhase.SHUTTING || phase == PowerPhase.BOOTING
 
     /** Seconds the whole shutdown or start-up takes (0 when nothing is running). */
@@ -50,6 +56,7 @@ data class PowerView(val phase: PowerPhase, val elapsed: Int) {
  * up, never sent anywhere): the phase and the time it began. The phase is worked out from the clock every time it is
  * read, so a shutdown or a start-up keeps counting while the app is closed.
  * Nothing here touches the ledger, the cloud sync or Supabase.
+ * In the Storage Room app, a power cut reported by Solar Room also shuts the server down (see [PowerCutRules]).
  */
 object RoomPower {
     const val SHUTDOWN_SECONDS = 300
@@ -66,6 +73,9 @@ object RoomPower {
     private var loaded = false
     private var phase = PowerPhase.ON
     private var startedAt = 0L
+    private var byCut = false
+    private var handled = 0L
+    private var linkedSince = 0L
 
     private fun file(context: Context): File = File(context.applicationContext.noBackupFilesDir, FILE_NAME)
 
@@ -82,6 +92,9 @@ object RoomPower {
                 if (p != null && t != null) {
                     phase = p
                     startedAt = t
+                    byCut = parts.getOrNull(2) == "true"
+                    handled = parts.getOrNull(3)?.toLongOrNull() ?: 0L
+                    linkedSince = parts.getOrNull(4)?.toLongOrNull() ?: 0L
                 }
             }
         } catch (e: Exception) {
@@ -91,32 +104,42 @@ object RoomPower {
 
     private fun save(context: Context) {
         try {
-            file(context).writeText(phase.name + "|" + startedAt)
+            file(context).writeText(listOf(phase.name, startedAt, byCut, handled, linkedSince).joinToString("|"))
         } catch (e: Exception) {
             // The state still works for this run of the app.
         }
     }
 
-    /** What the server is doing now. A finished shutdown or start-up is settled here. */
+    /** What the server is doing now. Power cuts and finished shutdowns or start-ups are settled here. */
     @Synchronized
     fun view(context: Context, now: Long = System.currentTimeMillis()): PowerView {
         load(context)
-        val elapsed = ((now - startedAt) / 1000L).coerceAtLeast(0L)
-        if (phase == PowerPhase.SHUTTING && elapsed >= SHUTDOWN_SECONDS) {
-            phase = PowerPhase.OFF
-            startedAt += SHUTDOWN_SECONDS * 1000L
-            save(context)
-        } else if (phase == PowerPhase.BOOTING && elapsed >= BOOT_SECONDS) {
-            phase = PowerPhase.ON
-            startedAt += BOOT_SECONDS * 1000L
+        val before = ServerState(phase, startedAt, byCut, handled, linkedSince)
+        val building = if (BuildConfig.ROOM_ONLY) SolarLink.read(context) else null
+        val after = if (building == null) {
+            PowerCutRules.settle(before, now)
+        } else {
+            PowerCutRules.apply(before, building.cuts, now)
+        }
+        if (after != before) {
+            phase = after.phase
+            startedAt = after.startedAt
+            byCut = after.byCut
+            handled = after.handled
+            linkedSince = after.linkedSince
             save(context)
         }
         val sinceStart = ((now - startedAt) / 1000L).coerceAtLeast(0L).toInt()
         return when (phase) {
-            PowerPhase.SHUTTING, PowerPhase.BOOTING -> PowerView(phase, sinceStart.coerceAtMost(total(phase)))
+            PowerPhase.SHUTTING, PowerPhase.BOOTING ->
+                PowerView(phase, sinceStart.coerceAtMost(total(phase)), byCut && phase == PowerPhase.SHUTTING)
             else -> PowerView(phase, 0)
         }
     }
+
+    /** False while Solar Room says there is no power in the building. */
+    fun buildingHasPower(context: Context): Boolean =
+        !BuildConfig.ROOM_ONLY || SolarLink.read(context)?.powered != false
 
     private fun total(p: PowerPhase) = if (p == PowerPhase.SHUTTING) SHUTDOWN_SECONDS else BOOT_SECONDS
 
@@ -132,6 +155,7 @@ object RoomPower {
         load(context)
         if (view(context).phase != PowerPhase.ON) return
         phase = PowerPhase.SHUTTING
+        byCut = false
         startedAt = System.currentTimeMillis()
         save(context)
         StorageRoomLog.add(RoomLevel.CHANGE, "server", "shutdown requested (graceful)")
@@ -141,7 +165,7 @@ object RoomPower {
     @Synchronized
     fun startBoot(context: Context) {
         load(context)
-        if (view(context).phase != PowerPhase.OFF) return
+        if (view(context).phase != PowerPhase.OFF || !buildingHasPower(context)) return
         phase = PowerPhase.BOOTING
         startedAt = System.currentTimeMillis()
         save(context)
@@ -190,7 +214,8 @@ object RoomPower {
             PowerPhase.BOOTING -> BOOT_LINES
             else -> return emptyList()
         }
-        return source.filter { it.first <= view.elapsed }.map { it.second }
+        val printed = source.filter { it.first <= view.elapsed }.map { it.second }
+        return if (view.byCut) listOf("Power lost: UPS on battery. Safe shutdown started") + printed.drop(1) else printed
     }
 
     /** Which picture of the server room to show: "on", "off", "s1" (first lights) or "s2" (all lights, starting). */
@@ -229,7 +254,13 @@ fun rememberRoomPower(): State<PowerView> {
             val before = state.value.phase
             if (v != state.value) state.value = v
             // Lines for the Log page, written once per change that is seen.
-            if (before == PowerPhase.SHUTTING && v.phase != PowerPhase.SHUTTING) {
+            if (before == PowerPhase.ON && v.phase == PowerPhase.SHUTTING && v.byCut) {
+                StorageRoomLog.addUnique(RoomLevel.ERROR, "server", "power lost, UPS on, turn on the generator")
+            }
+            if (before == PowerPhase.SHUTTING && v.phase == PowerPhase.ON) {
+                StorageRoomLog.addUnique(RoomLevel.INFO, "server", "power back, shutdown cancelled")
+            }
+            if (before == PowerPhase.SHUTTING && v.phase == PowerPhase.OFF) {
                 StorageRoomLog.addUnique(RoomLevel.ERROR, "server", "server is off, apps offline")
             }
             if (before == PowerPhase.BOOTING && v.phase != PowerPhase.BOOTING) {

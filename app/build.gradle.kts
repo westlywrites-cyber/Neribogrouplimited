@@ -21,7 +21,8 @@ android {
         versionName = "1.0"
     }
 
-    // Three apps from this one project. "neribo" is the normal Neribo Group app (it has no Storage room and no Dell
+    // Four apps from this one project. "solar" is Solar Room: its own app with its own screen (see src/solar).
+    // "neribo" is the normal Neribo Group app (it has no Storage room and no Dell
     // office). "nco" is NCO (Neribo CEO Office): its own app that opens straight on the Dell desktop. "room" is
     // Storage Room: its own app that opens straight on the Storage room (fingerprint first, then the PIN).
     // All three use the same cloud (Supabase) and are signed with the same key.
@@ -36,6 +37,12 @@ android {
             dimension = "app"
             applicationIdSuffix = ".ceo"
             buildConfigField("boolean", "CEO_ONLY", "true")
+            buildConfigField("boolean", "ROOM_ONLY", "false")
+        }
+        create("solar") {
+            dimension = "app"
+            applicationIdSuffix = ".solar"
+            buildConfigField("boolean", "CEO_ONLY", "false")
             buildConfigField("boolean", "ROOM_ONLY", "false")
         }
         create("room") {

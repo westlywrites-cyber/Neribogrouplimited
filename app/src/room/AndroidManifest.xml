@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The private door to Solar Room: only apps signed with the same key get this permission. -->
+    <permission
+        android:name="com.westly.neribogroup.permission.POWER_LINK"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.westly.neribogroup.permission.POWER_LINK" />
+
+    <queries>
+        <package android:name="com.westly.neribogroup.solar" />
+    </queries>
+
+    <application>
+        <provider
+            android:name=".link.EquipmentProvider"
+            android:authorities="com.westly.neribogroup.room.equipment"
+            android:exported="true"
+            android:readPermission="com.westly.neribogroup.permission.POWER_LINK" />
+    </application>
+
+</manifest>

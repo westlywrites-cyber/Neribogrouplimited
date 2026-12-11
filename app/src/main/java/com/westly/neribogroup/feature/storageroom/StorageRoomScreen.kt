@@ -495,7 +495,19 @@ private fun RoomContent(
         RoomController(
             ledger,
             power = { power.value },
-            onPower = { on -> if (on) RoomPower.startBoot(powerContext) else RoomPower.startShutdown(powerContext) },
+            onPower = { on ->
+                if (!on) {
+                    RoomPower.startShutdown(powerContext)
+                } else if (RoomPower.buildingHasPower(powerContext)) {
+                    RoomPower.startBoot(powerContext)
+                } else {
+                    android.widget.Toast.makeText(
+                        powerContext,
+                        "No power in the building. Turn on the generator in Solar Room, or wait for light.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            },
             // The Storage Room app changes nothing without the real internet; the Neribo Group app is not held to it.
             online = { !BuildConfig.ROOM_ONLY || RoomNet.online },
             drive = { drive.value },

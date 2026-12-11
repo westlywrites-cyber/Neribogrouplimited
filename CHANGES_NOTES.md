@@ -1,3 +1,15 @@
+# Solar Room (new 4th app)
+
+- New flavor "solar" (com.westly.neribogroup.solar), code, pictures and alarm sounds in app/src/solar/. No sign-in, no internet.
+- NEPA light: random each day, 2 to 15 hours, 1 to 4 blocks. Sunny, cloudy and rainy days. Batteries, panels, generator (25 L, 2.5 L an hour).
+- Three 3-second alarms (NEPA back, NEPA gone, battery low or no power), exact alarms while the app is closed.
+- Storage Room: a power cut shuts the server down on the UPS (5 minutes); power back in time cancels it. PWR needs power.
+- The two apps talk through read-only providers protected by a signature permission.
+- Assumed office load: 12 kW by day on weekdays (6 kW at weekends), 4.5 kW at other times. Generator covers up to 8 kW. Change in SolarSim.kt.
+- Changed: app/build.gradle.kts, RoomPower.kt, StorageRoomScreen.kt. New: PowerCutRules.kt, SolarLink.kt, link/, app/src/room/AndroidManifest.xml.
+- Needs by hand: the "Upload Solar Room APK" step in .github/workflows/build.yml.
+- Power rules were tested on a computer. The Android app itself is not compiled yet: the GitHub build is the first compile.
+
 # NeriboGroup update: Staff copy buttons, Adverts, Claude-only Software roll
 
 Backend: NOT applied. backend/001_rulebook_v5_software_roll.sql waits for the owner's approval.

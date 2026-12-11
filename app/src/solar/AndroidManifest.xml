@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- The private door to Storage Room: only apps signed with the same key get this permission. -->
+    <permission
+        android:name="com.westly.neribogroup.permission.POWER_LINK"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.westly.neribogroup.permission.POWER_LINK" />
+    <!-- Alarms that ring on time while the app is closed. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <!-- Solar Room needs no internet. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+
+    <queries>
+        <package android:name="com.westly.neribogroup.room" />
+    </queries>
+
+    <application>
+        <!-- Solar Room has its own screen and alarms, not those of the company apps. -->
+        <activity android:name=".MainActivity" tools:node="remove" />
+        <receiver android:name=".notify.ReminderReceiver" tools:node="remove" />
+        <receiver android:name=".notify.BootReceiver" tools:node="remove" />
+
+        <activity
+            android:name=".solar.SolarActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".solar.SolarAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".solar.SolarBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <provider
+            android:name=".solar.PowerProvider"
+            android:authorities="com.westly.neribogroup.solar.power"
+            android:exported="true"
+            android:readPermission="com.westly.neribogroup.permission.POWER_LINK" />
+    </application>
+
+</manifest>
