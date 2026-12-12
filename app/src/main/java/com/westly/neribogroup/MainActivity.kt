@@ -11,6 +11,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -122,9 +125,39 @@ class MainActivity : FragmentActivity() {
             val vm: AppViewModel = viewModel()
             NeriboTheme(darkTheme = vm.darkTheme, fontStep = vm.fontStep) {
                 CompositionLocalProvider(LocalBiometricGate provides gate) {
-                    NeriboRoot(vm)
+                    // Never show (or save) an empty company: wait until the real one has been read.
+                    if (vm.ledgerReady) {
+                        NeriboRoot(vm)
+                    } else {
+                        LoadingCompany()
+                    }
                     BiometricGateNotice(gate)
                 }
+            }
+        }
+    }
+}
+
+/** The simple start-up screen shown while ledger.json is read in the background. */
+@Composable
+private fun LoadingCompany() {
+    androidx.compose.material3.Surface(
+        modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+        color = androidx.compose.material3.MaterialTheme.colorScheme.background
+    ) {
+        androidx.compose.foundation.layout.Box(
+            modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+            contentAlignment = androidx.compose.ui.Alignment.Center
+        ) {
+            androidx.compose.foundation.layout.Column(
+                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+            ) {
+                androidx.compose.material3.CircularProgressIndicator()
+                androidx.compose.material3.Text(
+                    text = "Loading your company…",
+                    modifier = androidx.compose.ui.Modifier.padding(top = 16.dp),
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onBackground
+                )
             }
         }
     }
@@ -139,16 +172,25 @@ private fun NeriboRoot(vm: AppViewModel) {
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
         if (uri != null) {
-            val ok = runCatching {
-                val stream = context.contentResolver.openOutputStream(uri)
-                    ?: error("Could not open the file")
-                stream.use { it.write(vm.exportJson().toByteArray(Charsets.UTF_8)) }
-            }.isSuccess
-            Toast.makeText(
-                context,
-                if (ok) "Backup saved. Photos are not inside the backup file; they sync through the cloud." else "Backup failed",
-                if (ok) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-            ).show()
+            // The ledger is never changed in place, so this snapshot is safe to write from a background thread.
+            val snapshot = vm.ledger
+            val appContext = context.applicationContext
+            Thread {
+                val ok = runCatching {
+                    val stream = appContext.contentResolver.openOutputStream(uri)
+                        ?: error("Could not open the file")
+                    stream.use {
+                        it.write(com.westly.neribogroup.data.LedgerStorage.toJson(snapshot).toByteArray(Charsets.UTF_8))
+                    }
+                }.isSuccess
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(
+                        appContext,
+                        if (ok) "Backup saved. Photos are not inside the backup file; they sync through the cloud." else "Backup failed",
+                        if (ok) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }.start()
         }
     }
 
@@ -156,31 +198,38 @@ private fun NeriboRoot(vm: AppViewModel) {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val text = runCatching {
-                context.contentResolver.openInputStream(uri)?.use {
-                    it.readBytes().toString(Charsets.UTF_8)
+            // The file is read on a background thread; the owner is verified before anything is replaced.
+            val appContext = context.applicationContext
+            Thread {
+                val text = runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use {
+                        it.readBytes().toString(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    // Replacing everything on the phone: the owner is verified right before it happens.
+                    gate.verify(
+                        title = "Import backup file?",
+                        subtitle = "This replaces everything on this phone with the backup file."
+                    ) {
+                        val toCloud = vm.importCopiesToCloud()
+                        vm.importJsonAsync(text) { ok ->
+                            if (ok) vm.logVerified("Backup file imported")
+                            Toast.makeText(
+                                context,
+                                if (ok && toCloud) {
+                                    "Backup restored. Imported data will be copied to the cloud"
+                                } else if (ok) {
+                                    "Backup restored"
+                                } else {
+                                    "That file is not a valid backup"
+                                },
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
-            }.getOrNull()
-            // Replacing everything on the phone: the owner is verified right before it happens.
-            gate.verify(
-                title = "Import backup file?",
-                subtitle = "This replaces everything on this phone with the backup file."
-            ) {
-                val toCloud = vm.importCopiesToCloud()
-                val ok = text != null && vm.importJson(text)
-                if (ok) vm.logVerified("Backup file imported")
-                Toast.makeText(
-                    context,
-                    if (ok && toCloud) {
-                        "Backup restored. Imported data will be copied to the cloud"
-                    } else if (ok) {
-                        "Backup restored"
-                    } else {
-                        "That file is not a valid backup"
-                    },
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            }.start()
         }
     }
 

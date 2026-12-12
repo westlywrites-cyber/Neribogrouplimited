@@ -117,8 +117,36 @@ enum class Section { APPS, RENEWALS, STAFF, COSTS, PLAY, CASES, USD, SOCIALS, AP
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
-    var ledger by mutableStateOf(LedgerStorage.load(application))
+    /**
+     * The company. It starts as an empty placeholder and is replaced as soon as ledger.json has been read on a
+     * background thread. Nothing is saved or synced until then ([ledgerReady]), so the placeholder can never
+     * overwrite the real company.
+     */
+    var ledger by mutableStateOf(Ledger())
         private set
+
+    /** False only for the first moments after start-up, while ledger.json is being read. The screen shows "Loading". */
+    var ledgerReady by mutableStateOf(false)
+        private set
+
+    /** The one ordered background writer of ledger.json. */
+    private val ledgerWriter = com.westly.neribogroup.data.LedgerWriter(application)
+
+    /** Saves [updated] in the background. Returns true so it can stand in for the old direct file write. */
+    private fun queueSave(updated: Ledger): Boolean {
+        ledgerWriter.save(updated)
+        return true
+    }
+
+    /** Waits (background threads only) for the main-thread step, then for the disk. True when both finished. */
+    private fun awaitAndFlush(latch: CountDownLatch): Boolean {
+        val finished = try {
+            latch.await(15, TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            false
+        }
+        return finished && ledgerWriter.flush()
+    }
 
     /** The page opened from a home tile (Apps, Renewals, Staff or Company costs), or null on the home screen. */
     var openSection by mutableStateOf<Section?>(if (BuildConfig.ROOM_ONLY) Section.STORAGE_ROOM else null)
@@ -297,8 +325,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     // Only if nothing was saved since the sync read the ledger.
                     if (ledger === base) {
-                        val text = LedgerStorage.toJson(newLedger)
-                        if (LedgerStorage.saveRawText(getApplication(), text)) {
+                        if (queueSave(newLedger)) {
                             applyingCloudData = true
                             try {
                                 ledger = newLedger
@@ -312,11 +339,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return finished && done.get()
         }
     }
@@ -401,7 +424,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val rolled = SoftwareEngine.roll(current, wallNow, Random.Default, preset)
                         if (rolled === current) {
                             outcome.set(JobRollResult.BLOCKED)
-                        } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(rolled))) {
+                        } else if (queueSave(rolled)) {
                             ledger = rolled
                             onLocalChange()
                             outcome.set(JobRollResult.ROLLED)
@@ -411,11 +434,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return if (finished) outcome.get() else JobRollResult.FAILED
         }
 
@@ -431,7 +450,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val updated = build(current, wallNow)
                         if (updated == null || updated === current) {
                             outcome.set(JobRollResult.BLOCKED)
-                        } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                        } else if (queueSave(updated)) {
                             ledger = updated
                             onLocalChange()
                             outcome.set(JobRollResult.ROLLED)
@@ -441,11 +460,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return if (finished) outcome.get() else JobRollResult.FAILED
         }
 
@@ -462,7 +477,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val updated = SocialDice.applyDay(current, day, gains, comment)
                         if (updated === current) {
                             outcome.set(JobRollResult.BLOCKED)
-                        } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                        } else if (queueSave(updated)) {
                             ledger = updated
                             onLocalChange()
                             outcome.set(JobRollResult.ROLLED)
@@ -472,11 +487,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return if (finished) outcome.get() else JobRollResult.FAILED
         }
 
@@ -505,7 +516,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ok.set(true)
                     } else {
                         val updated = current.copy(apps = apps)
-                        if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                        if (queueSave(updated)) {
                             ledger = updated
                             onLocalChange()
                             ok.set(true)
@@ -515,11 +526,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return finished && ok.get()
         }
 
@@ -532,7 +539,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val updated = current.copy(
                         apps = current.apps.map { if (it.id == appId) it.copy(dayRolls = rolls) else it }
                     )
-                    if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                    if (queueSave(updated)) {
                         ledger = updated
                         onLocalChange()
                         ok.set(true)
@@ -541,11 +548,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return finished && ok.get()
         }
 
@@ -573,7 +576,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val updated = SocialDice.applyComments(withApps, socialComments)
                     if (updated === current) {
                         ok.set(true)
-                    } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                    } else if (queueSave(updated)) {
                         ledger = updated
                         onLocalChange()
                         ok.set(true)
@@ -582,11 +585,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return finished && ok.get()
         }
 
@@ -599,7 +598,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val updated = build(current, maxOf(System.currentTimeMillis(), current.casesClockMillis))
                     if (updated == null || updated == current) {
                         ok.set(true)
-                    } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                    } else if (queueSave(updated)) {
                         ledger = updated
                         onLocalChange()
                         ok.set(true)
@@ -608,11 +607,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return finished && ok.get()
         }
 
@@ -632,7 +627,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val rolled = DiceEngine.roll(current, appId, now, Random.Default, preset)
                         if (rolled === current) {
                             outcome.set(JobRollResult.BLOCKED)
-                        } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(rolled))) {
+                        } else if (queueSave(rolled)) {
                             ledger = rolled
                             onLocalChange()
                             outcome.set(JobRollResult.ROLLED)
@@ -642,11 +637,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return if (finished) outcome.get() else JobRollResult.FAILED
         }
 
@@ -669,7 +660,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val (rolled, facts) = DiceEngine.rollWithFacts(current, appId, now, random, preset)
                         if (facts == null || rolled === current) {
                             outcome.set(JobRollResult.BLOCKED)
-                        } else if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(rolled))) {
+                        } else if (queueSave(rolled)) {
                             ledger = rolled
                             onLocalChange()
                             skeleton.set(CaseGenerator.decideSkeleton(rolled, appId, facts, now, random))
@@ -680,11 +671,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return if (finished) JobRollOutcome(outcome.get(), skeleton.get())
             else JobRollOutcome(JobRollResult.FAILED, null)
         }
@@ -704,7 +691,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             outcome.set(CaseApplyResult.NOT_BUILT)
                         } else {
                             val updated = current.withCaseAdded(made, now)
-                            if (LedgerStorage.saveRawText(getApplication(), LedgerStorage.toJson(updated))) {
+                            if (queueSave(updated)) {
                                 ledger = updated
                                 onLocalChange()
                                 outcome.set(CaseApplyResult.ADDED)
@@ -715,11 +702,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(15, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                false
-            }
+            val finished = awaitAndFlush(latch)
             return if (finished) outcome.get() else CaseApplyResult.FAILED
         }
     }
@@ -745,7 +728,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Puts today's jobs in the cloud, reads Claude's answers and rolls the apps that are ready. */
     fun runAiJobs() {
-        if (!aiActive || aiRunning || cloudWorking) return
+        if (!ledgerReady || !aiActive || aiRunning || cloudWorking) return
         aiRunning = true
         thread(start = true) {
             val result = try {
@@ -759,7 +742,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** "Write cases with the built-in generator": every waiting customer case is written now, without Claude. */
     fun writeCasesBuiltIn() {
-        if (!aiActive || aiRunning || cloudWorking) return
+        if (!ledgerReady || !aiActive || aiRunning || cloudWorking) return
         aiRunning = true
         thread(start = true) {
             val result = try {
@@ -788,7 +771,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (result.notices.isNotEmpty()) aiNotice = result.notices.joinToString("\n")
         }
         // A roll changed the ledger: send it to the cloud now that the job pass has let go of the sync lock.
-        if (result.rolledAny) autoSync()
+        if (result.rolledAny) {
+            aiFastUntil = SystemClock.elapsedRealtime() + AI_BURST_MILLIS
+            autoSync()
+        }
     }
 
     fun consumeAiNotice() {
@@ -914,11 +900,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         cloudStatus = computeCloudStatus()
         cloudConflicts = buildConflictInfos(startSync)
-        if (startSync != null && cloudConfig.cloudMode == CloudMode.ON) {
-            val snapshot = ledger
-            thread(start = true) {
-                val count = runCatching { cloudEngine.countUnsynced(snapshot) }.getOrDefault(0)
-                mainHandler.post { cloudUnsyncedDocs = count }
+        // Reading ledger.json (a big JSON file) happens on a background thread, never on the main thread.
+        thread(start = true, name = "ledger-loader") {
+            val loaded = LedgerStorage.load(getApplication())
+            mainHandler.post {
+                ledger = loaded
+                savedCasesClock = loaded.casesClockMillis
+                savedSoftwareClock = loaded.software.clockMillis
+                savedHostingClock = loaded.hosting.clockMillis
+                ledgerWriter.open()
+                ledgerReady = true
+                if (startSync != null && cloudConfig.cloudMode == CloudMode.ON) {
+                    thread(start = true) {
+                        val count = runCatching { cloudEngine.countUnsynced(loaded) }.getOrDefault(0)
+                        mainHandler.post { cloudUnsyncedDocs = count }
+                    }
+                }
+                // The app was already resumed while loading: run the start-up work now.
+                if (appInForeground) onAppResumed()
             }
         }
     }
@@ -1362,6 +1361,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 openProjectId = null
                 openSection = if (BuildConfig.ROOM_ONLY) Section.STORAGE_ROOM else null
                 ledger = outcome.ledger
+                ledgerWriter.save(outcome.ledger)
                 linkOk = true
                 linkStep = SyncEngine.STEP_DONE
                 linkMessage = "The cloud data is now on this phone ✔"
@@ -1442,7 +1442,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runSyncTask(task: () -> SyncResult) {
-        if (cloudWorking || cloudSyncing) return
+        if (!ledgerReady || cloudWorking || cloudSyncing) return
         if (cloudConfig.cloudMode != CloudMode.ON) {
             cloudSyncMessage = "Connect to the cloud first."
             return
@@ -1548,11 +1548,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * "roll next" with no long wait (the proposals of a software day, for example, are put in the cloud only
      * after the app has read the two dice). It only reads the jobs; the 5-minute sync timer is unchanged.
      */
+    /** Until this time (SystemClock.elapsedRealtime) Claude's jobs are looked at every 20 seconds. */
+    private var aiFastUntil = 0L
+
+    /** 20 seconds while a job is waiting (or just after a roll or a resume); 3 minutes otherwise, to save mobile data. */
+    private fun aiTickDelay(): Long {
+        val waiting = aiWaiting > 0 || aiCasesWaiting > 0
+        return if (waiting || SystemClock.elapsedRealtime() < aiFastUntil) AI_TICK_MILLIS else AI_IDLE_TICK_MILLIS
+    }
+
     private val aiTickRunnable = object : Runnable {
         override fun run() {
             if (!appInForeground) return
             if (aiActive && !aiRunning && !cloudWorking) runAiJobs()
-            mainHandler.postDelayed(this, AI_TICK_MILLIS)
+            mainHandler.postDelayed(this, aiTickDelay())
         }
     }
 
@@ -1562,7 +1571,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         mainHandler.removeCallbacks(tickRunnable)
         mainHandler.postDelayed(tickRunnable, foregroundTickMillis())
         mainHandler.removeCallbacks(aiTickRunnable)
+        aiFastUntil = SystemClock.elapsedRealtime() + AI_BURST_MILLIS
         mainHandler.postDelayed(aiTickRunnable, AI_TICK_MILLIS)
+        if (!ledgerReady) return
         if (cloudConfig.cloudMode != CloudMode.ON || !cloudConfig.signedIn) return
         val now = SystemClock.elapsedRealtime()
         if (!startupSyncDone) {
@@ -1605,6 +1616,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The one door for every automatic sync. Busy = one more sync is remembered for when this one ends. */
     private fun autoSync() {
+        if (!ledgerReady) return
         if (cloudConfig.cloudMode != CloudMode.ON || !cloudConfig.signedIn) return
         if (cloudWorking) return
         if (cloudSyncing) {
@@ -1624,8 +1636,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun importCopiesToCloud(): Boolean = cloudConfig.cloudMode == CloudMode.ON && cloudConfig.signedIn
 
     fun saveLedger(newLedger: Ledger) {
+        if (!ledgerReady) return
         ledger = newLedger
-        LedgerStorage.save(getApplication(), newLedger)
+        savedCasesClock = newLedger.casesClockMillis
+        savedSoftwareClock = newLedger.software.clockMillis
+        savedHostingClock = newLedger.hosting.clockMillis
+        ledgerWriter.save(newLedger)
         // After the local save: only schedules a sync (does nothing with the cloud off).
         onLocalChange()
     }
@@ -2310,11 +2326,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (updated !== ledger) saveLedger(updated)
     }
 
+    private enum class ClockKind { CASES, SOFTWARE, HOSTING }
+
+    /** The clock values that are on the disk (and so in the sync). Opening a page must not rewrite the file for a few minutes. */
+    private var savedCasesClock = 0L
+    private var savedSoftwareClock = 0L
+    private var savedHostingClock = 0L
+
+    private fun clockOf(l: Ledger, kind: ClockKind): Long = when (kind) {
+        ClockKind.CASES -> l.casesClockMillis
+        ClockKind.SOFTWARE -> l.software.clockMillis
+        ClockKind.HOSTING -> l.hosting.clockMillis
+    }
+
+    /**
+     * The highest time seen always stays in memory at once (so turning the phone clock back still cannot undo
+     * anything while the app is open). It is saved to the disk (and so synced) only when it moved by 10 minutes
+     * or more, or into a new calendar day; any other save carries it along anyway.
+     */
+    private fun applyClock(updated: Ledger, kind: ClockKind) {
+        if (!ledgerReady || updated === ledger) return
+        val newClock = clockOf(updated, kind)
+        val saved = when (kind) {
+            ClockKind.CASES -> savedCasesClock
+            ClockKind.SOFTWARE -> savedSoftwareClock
+            ClockKind.HOSTING -> savedHostingClock
+        }
+        val zone = java.time.ZoneId.systemDefault()
+        val newDay = saved > 0L &&
+            java.time.Instant.ofEpochMilli(saved).atZone(zone).toLocalDate() !=
+            java.time.Instant.ofEpochMilli(newClock).atZone(zone).toLocalDate()
+        if (saved <= 0L || newDay || newClock - saved >= CLOCK_SAVE_GAP_MILLIS) {
+            saveLedger(updated)
+        } else {
+            ledger = updated
+        }
+    }
+
     /** Keeps the highest "now" ever seen, so setting the phone clock back cannot hide case events. */
     fun updateCasesClock(now: Long) {
         if (ledger.cases.isEmpty()) return
         val updated = ledger.withClockAtLeast(now)
-        if (updated !== ledger) saveLedger(updated)
+        applyClock(updated, ClockKind.CASES)
     }
 
     // ---- Software Development Clients ----
@@ -2359,7 +2412,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Keeps the highest "now" ever seen, so setting the phone clock back cannot undo a roll or an expiry. */
     fun updateSoftwareClock(now: Long) {
         val updated = SoftwareEngine.withClockAtLeast(ledger, now)
-        if (updated !== ledger) saveLedger(updated)
+        applyClock(updated, ClockKind.SOFTWARE)
     }
 
     // ---- Client Hosting ----
@@ -2367,7 +2420,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Keeps the highest "now" ever seen by the Client Hosting screen. */
     fun updateHostingClock(now: Long) {
         val updated = HostingEngine.withClock(ledger, now)
-        if (updated !== ledger) saveLedger(updated)
+        applyClock(updated, ClockKind.HOSTING)
     }
 
     /** Adds a customer. With [paidNow] the first period is already paid and goes into the company income. */
@@ -2609,6 +2662,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun exportJson(): String = LedgerStorage.toJson(ledger)
 
     /** Returns true if the backup was valid and has replaced the current data. */
+    /** Reads the backup text on a background thread, then replaces the company on the main thread. [onDone] runs on the main thread. */
+    fun importJsonAsync(text: String?, onDone: (Boolean) -> Unit) {
+        if (text == null || !ledgerReady) {
+            onDone(false)
+            return
+        }
+        thread(start = true, name = "backup-import") {
+            val imported = runCatching { LedgerStorage.fromJson(text).withSoftwareApp() }.getOrNull()
+            mainHandler.post {
+                if (imported == null) {
+                    onDone(false)
+                } else {
+                    openAppId = null
+                    openStaffId = null
+                    openCaseId = null
+                    openOfferId = null
+                    openProjectId = null
+                    openSection = if (BuildConfig.ROOM_ONLY) Section.STORAGE_ROOM else null
+                    showSettings = false
+                    saveLedger(imported)
+                    onDone(true)
+                }
+            }
+        }
+    }
+
     fun importJson(text: String): Boolean {
         return try {
             val imported = LedgerStorage.fromJson(text).withSoftwareApp()
@@ -2644,6 +2723,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         /** While AI mode is ON and the app is open, Claude's jobs are looked at this often. */
         const val AI_TICK_MILLIS = 20_000L
+
+        /** While no Claude job is waiting the jobs are looked at only this often (the first look after a roll or a resume is still quick). */
+        const val AI_IDLE_TICK_MILLIS = 3L * 60L * 1000L
+
+        /** After a roll, a resume or a sync, Claude's jobs are looked at quickly for this long. */
+        const val AI_BURST_MILLIS = 2L * 60L * 1000L
+
+        /** The phone clock is saved to the disk only when it moved this much (or into a new day). */
+        const val CLOCK_SAVE_GAP_MILLIS = 10L * 60L * 1000L
 
         /** Two resumes closer than this give one sync. */
         const val RESUME_SYNC_GAP_MILLIS = 5_000L

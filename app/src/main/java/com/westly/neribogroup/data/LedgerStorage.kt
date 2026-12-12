@@ -42,15 +42,30 @@ object LedgerStorage {
         runCatching { writeAtomic(context, toJson(ledger)) }
     }
 
+    /** Like [save] but reports a failure by throwing (used by the background writer). */
+    fun saveOrThrow(context: Context, ledger: Ledger) {
+        writeAtomic(context, toJson(ledger))
+    }
+
     /** Saves ledger text exactly as given, with the same atomic write as [save]. True when it was written. */
     fun saveRawText(context: Context, text: String): Boolean {
         return runCatching { writeAtomic(context, text) }.isSuccess
     }
 
+    /**
+     * Writes the text to a temporary file, forces it onto the disk, then renames it over ledger.json.
+     * Synchronized, so two writers can never use the temporary file at the same time. If the app dies in the
+     * middle, ledger.json is still the old complete file (the temporary file is simply ignored).
+     */
+    @Synchronized
     private fun writeAtomic(context: Context, text: String) {
         val file = File(context.filesDir, FILE_NAME)
         val temp = File(context.filesDir, "$FILE_NAME.tmp")
-        temp.writeText(text)
+        java.io.FileOutputStream(temp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
         if (!temp.renameTo(file)) {
             file.writeText(temp.readText())
             temp.delete()

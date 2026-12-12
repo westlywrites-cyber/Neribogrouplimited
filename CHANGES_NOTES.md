@@ -1,3 +1,24 @@
+# Speed fix, phase 1: no more freezing (NOT yet compiled or tested on a phone)
+
+Backend: NOT touched. No SQL in this update. The data format is the same (ledger.json), so old backups still import.
+
+- Saving: every save of ledger.json now runs on ONE ordered background thread (new data/LedgerWriter.kt). The main thread
+  only hands over the ledger. Close saves are merged (only the newest ledger is written). The file is forced onto the disk
+  (fsync) before the rename, so a crash in the middle leaves the old complete file.
+- Claude rolls and cloud apply: the roll is still saved BEFORE its job is marked applied. The job thread waits until the
+  disk really holds the roll (flush), and the main thread no longer writes or builds JSON.
+- Start-up: ledger.json is read in the background. A "Loading your company..." screen shows until it is read. Nothing is
+  saved or synced before that, so an empty company can never replace the real one.
+- Opening a page: the three clocks (Cases, Software, Hosting) stay up to date in memory at once, but are saved (and so synced)
+  only when they moved 10 minutes or into a new day. Turning the phone clock back still changes nothing.
+- Claude jobs: checked every 20 seconds only while a job is waiting, or for 2 minutes after a roll or when the app opens.
+  Otherwise every 3 minutes (less mobile data).
+- Export backup and Import backup: the file reading, JSON work and writing now run in the background.
+- Changed: AppViewModel.kt, MainActivity.kt, data/LedgerStorage.kt. New: data/LedgerWriter.kt.
+- Not in phase 1: per-record sync, local database, server changes, AI gateway, dice and totals recalculation while drawing,
+  Dell screen drawing. These are phases 2 to 4.
+- Not compiled here (no Android SDK). The GitHub build is the first compile. Not run on a phone.
+
 # Solar Room (new 4th app)
 
 - New flavor "solar" (com.westly.neribogroup.solar), code, pictures and alarm sounds in app/src/solar/. No sign-in, no internet.
