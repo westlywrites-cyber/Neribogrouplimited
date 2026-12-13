@@ -1,3 +1,16 @@
+# Phase 1b: the screen no longer re-counts all users on every redraw (NOT yet compiled or tested on a phone)
+
+Backend: NOT touched. No SQL. Stored data and the cloud format are exactly the same; only how the totals are worked out changes.
+
+- Cause found by reading the code: the user totals (total, Premium, Pro, Free, channels, new today, active today, not seen 7 days,
+  plans ending soon, income and expenses) were recounted from the whole user list every time a screen redrew. With 94,236 user rows
+  (one app has 22,078), every edit made the screens recount them many times on the main thread, so the screen hardly responded.
+- Now each total is worked out once for each version of the app (an edit makes a new version) and reused. Day-based counts are worked
+  out once per day per version. The numbers shown are the same.
+- Changed: data/Models.kt only (shared by Neribo Group, NCO and Storage Room).
+- Not measured on a phone. If a screen is still slow after an edit, the next suspects are the sync work in the background and the
+  Dell desktop drawing; tell which screen it is.
+
 # Phase 1 follow-up: Dell boot start screen for NCO + crash reporter (NOT yet compiled or tested on a phone)
 
 Backend: NOT touched. No SQL.
