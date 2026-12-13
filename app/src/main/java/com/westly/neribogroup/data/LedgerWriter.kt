@@ -3,6 +3,7 @@ package com.westly.neribogroup.data
 import android.content.Context
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
@@ -18,7 +19,7 @@ import java.util.concurrent.TimeUnit
  */
 class LedgerWriter(private val context: Context) {
 
-    private val executor = Executors.newSingleThreadExecutor { r ->
+    private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "ledger-writer").apply { isDaemon = false }
     }
     private val lock = Any()
@@ -43,9 +44,18 @@ class LedgerWriter(private val context: Context) {
             pending = ledger
             if (!scheduled) {
                 scheduled = true
-                executor.execute { drain() }
+                // A short wait, so a burst of edits is written once (turning the whole company into text uses a lot of memory).
+                executor.schedule({ drain() }, WRITE_DELAY_MILLIS, TimeUnit.MILLISECONDS)
             }
         }
+    }
+
+    /** Writes what is waiting right now, without waiting. Used when the app goes to the background. */
+    fun writeNow() {
+        synchronized(lock) {
+            if (!opened || pending == null) return
+        }
+        executor.execute { drain() }
     }
 
     /**
@@ -54,13 +64,20 @@ class LedgerWriter(private val context: Context) {
      */
     fun flush(timeoutSeconds: Long = 30L): Boolean {
         val done = CountDownLatch(1)
-        executor.execute { done.countDown() }
+        executor.execute {
+            drain()
+            done.countDown()
+        }
         val finished = try {
             done.await(timeoutSeconds, TimeUnit.SECONDS)
         } catch (e: InterruptedException) {
             false
         }
         return finished && !lastWriteFailed
+    }
+
+    private companion object {
+        const val WRITE_DELAY_MILLIS = 1500L
     }
 
     private fun drain() {

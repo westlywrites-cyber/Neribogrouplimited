@@ -369,7 +369,7 @@ class SyncEngine(
         } catch (e: Exception) {
             return failed("The cloud data could not be read. Nothing was changed.")
         }
-        val text = LedgerStorage.toJson(newLedger)
+        val text = LedgerStorage.toJsonShared(newLedger)
         if (!LedgerStorage.saveRawText(app, text)) {
             return failed("Could not save the cloud data on the phone. Nothing was changed.")
         }
@@ -576,7 +576,7 @@ class SyncEngine(
         while (true) {
             applyTries++
             val base = host.currentLedger()
-            val baseText = LedgerStorage.toJson(base)
+            val baseText = LedgerStorage.toJsonShared(base)
             val local = LedgerSplitter.split(baseText)
             val copyName = makeConflictCopy(baseText)
                 ?: return problem("Could not make a safety copy. Nothing was changed.")
@@ -952,7 +952,7 @@ class SyncEngine(
         // Conflicts: the phone's version is copied first. If that fails, nothing at all is applied.
         var copyName = ""
         if (conflictKeys.isNotEmpty()) {
-            copyName = makeConflictCopy(LedgerStorage.toJson(base))
+            copyName = makeConflictCopy(LedgerStorage.toJsonShared(base))
                 ?: return StepOutcome(problem("Could not make a safety copy. Nothing was changed."), false, 0)
         }
         var newConflicts = 0
@@ -1038,7 +1038,7 @@ class SyncEngine(
         if (quick != null) return quick
         return synchronized(splitLock) {
             cachedDocs(ledger) ?: run {
-                val docs = LedgerSplitter.split(LedgerStorage.toJson(ledger))
+                val docs = LedgerSplitter.split(LedgerStorage.toJsonShared(ledger))
                 splitCacheRef = java.lang.ref.SoftReference(SplitCache(java.lang.ref.WeakReference(ledger), docs))
                 docs
             }
@@ -1050,7 +1050,7 @@ class SyncEngine(
      * are released as soon as it returns, before anything is sent.
      */
     private fun splitRoundTripOk(ledger: Ledger, docs: List<SplitDoc>): Boolean {
-        val text = LedgerStorage.toJson(ledger)
+        val text = LedgerStorage.toJsonShared(ledger)
         val rebuilt = LedgerStorage.toJson(
             LedgerStorage.fromJson(LedgerSplitter.join(docs.associate { it.key to it.text }))
         )
@@ -1368,7 +1368,7 @@ class SyncEngine(
     // ---------------------------------------------------------------------------------------------
 
     private fun buildBatch(ledger: Ledger, mode: String): BatchResult {
-        val ledgerText = LedgerStorage.toJson(ledger)
+        val ledgerText = LedgerStorage.toJsonShared(ledger)
         val docs = LedgerSplitter.split(ledgerText)
         // Safety: joining the documents again must give exactly the same ledger. If not, nothing is uploaded.
         val rebuilt = LedgerStorage.toJson(

@@ -1,3 +1,18 @@
+# Phase 1c: less memory churn after an edit (NOT yet compiled or tested on a phone)
+
+Backend: NOT touched. No SQL. Data format unchanged.
+
+- Cause (from the freeze report of the NCO freeze at 08:20): the main thread was "WaitingForGcToComplete". Every edit made the phone turn
+  the whole company (94,236 users) into text several times (saving, sync, the sync safety check), each time creating a huge amount of
+  temporary memory, so the screen had to wait for memory cleaning.
+- The text of the whole company is now built once per edit and shared by saving and sync (LedgerStorage.toJsonShared, kept softly,
+  dropped when memory is short). The sync safety check still runs exactly as before.
+- Saving to the file: a burst of edits is written once (1.5 s wait), and it is written at once when the app goes to the background, when a
+  Claude roll needs it, and when the app is closed. The file is streamed to the disk without a second copy of the text in memory.
+- Money and date formatters are created once per thread instead of for every number drawn.
+- Changed: data/LedgerStorage.kt, data/LedgerWriter.kt, cloud/SyncEngine.kt, ui/FormatMoney.kt, AppViewModel.kt.
+- Not measured on a phone. The biggest fix (sending only the changed records instead of whole documents) is still phase 4.
+
 # Freeze reporter (NOT yet compiled or tested on a phone)
 
 Backend: NOT touched. No SQL.

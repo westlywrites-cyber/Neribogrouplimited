@@ -1594,6 +1594,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** MainActivity.onPause. No timer survives in the background; a running sync may finish. */
     fun onAppPaused() {
+        // Whatever is waiting to be saved is written now, before the app goes to the background.
+        ledgerWriter.writeNow()
         appInForeground = false
         syncAgainAfter = false
         mainHandler.removeCallbacks(tickRunnable)

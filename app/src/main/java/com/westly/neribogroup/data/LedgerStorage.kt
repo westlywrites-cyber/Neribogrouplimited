@@ -44,7 +44,33 @@ object LedgerStorage {
 
     /** Like [save] but reports a failure by throwing (used by the background writer). */
     fun saveOrThrow(context: Context, ledger: Ledger) {
-        writeAtomic(context, toJson(ledger))
+        writeAtomic(context, toJsonShared(ledger))
+    }
+
+    private class SharedJson(val ledger: Ledger, val text: String)
+
+    private val sharedLock = Any()
+
+    @Volatile
+    private var sharedRef: java.lang.ref.SoftReference<SharedJson>? = null
+
+    /**
+     * The same text as [toJson], but when the same ledger is asked for again (saving, sync, checks) the text built the first
+     * time is reused. Turning the whole ledger into text needs a lot of memory, so only one thread builds it at a time.
+     * It is kept softly: when memory is short, it is dropped.
+     */
+    fun toJsonShared(ledger: Ledger): String {
+        sharedRef?.get()?.let { if (it.ledger === ledger) return it.text }
+        return synchronized(sharedLock) {
+            val again = sharedRef?.get()
+            if (again != null && again.ledger === ledger) {
+                again.text
+            } else {
+                val text = toJson(ledger)
+                sharedRef = java.lang.ref.SoftReference(SharedJson(ledger, text))
+                text
+            }
+        }
     }
 
     /** Saves ledger text exactly as given, with the same atomic write as [save]. True when it was written. */
@@ -62,8 +88,10 @@ object LedgerStorage {
         val file = File(context.filesDir, FILE_NAME)
         val temp = File(context.filesDir, "$FILE_NAME.tmp")
         java.io.FileOutputStream(temp).use { out ->
-            out.write(text.toByteArray(Charsets.UTF_8))
-            out.flush()
+            // Written in small pieces, so no second copy of the whole text is made in memory.
+            val writer = java.io.OutputStreamWriter(out, Charsets.UTF_8)
+            writer.write(text)
+            writer.flush()
             out.fd.sync()
         }
         if (!temp.renameTo(file)) {

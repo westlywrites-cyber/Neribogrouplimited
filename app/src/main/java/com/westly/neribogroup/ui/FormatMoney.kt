@@ -21,11 +21,19 @@ fun currencySymbol(currency: String): String = when (currency) {
     else -> "$currency "
 }
 
+// Building a number or date formatter is slow and makes a lot of garbage, so one of each is kept for every thread.
+private val integerFormat = object : ThreadLocal<NumberFormat>() {
+    override fun initialValue(): NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
+}
+private val dateTimeFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+}
+
 /** Whole units of a currency with grouped digits and the symbol first, for example "£1,800". */
 fun formatMoney(units: Long, currency: String): String {
     val sign = if (units < 0) "-" else ""
     return sign + currencySymbol(currency) +
-        NumberFormat.getIntegerInstance(Locale.US).format(abs(units))
+        integerFormat.get()!!.format(abs(units))
 }
 
 /** The $ account: cents shown as dollars with two decimals, for example "$1,234.56". */
@@ -34,7 +42,7 @@ fun formatUsd(cents: Long): String {
     val absolute = abs(cents)
     val dollars = absolute / 100
     val rest = absolute % 100
-    return sign + "$" + NumberFormat.getIntegerInstance(Locale.US).format(dollars) +
+    return sign + "$" + integerFormat.get()!!.format(dollars) +
         "." + rest.toString().padStart(2, '0')
 }
 
@@ -46,4 +54,4 @@ fun formatRate(value: Double): String {
 
 /** A date with the time, for example "06 Nov 2026, 14:30". */
 fun formatDateTime(millis: Long): String =
-    SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(millis))
+    dateTimeFormat.get()!!.format(Date(millis))
