@@ -1,3 +1,12 @@
+# Freeze reporter (NOT yet compiled or tested on a phone)
+
+Backend: NOT touched. No SQL.
+
+- "NCO isn't responding" is a freeze, not a crash, so the crash box could not show it. On Android 11 or newer, the app now also reads
+  the freeze record Android keeps (where the main thread was stuck) the next time it opens, and shows it in the same box with Copy and Close.
+- The saved error or freeze is read in the background when the app opens.
+- Changed: data/CrashLog.kt, MainActivity.kt (together with data/Models.kt from the previous note). Shared by all three apps.
+
 # Phase 1b: the screen no longer re-counts all users on every redraw (NOT yet compiled or tested on a phone)
 
 Backend: NOT touched. No SQL. Stored data and the cloud format are exactly the same; only how the totals are worked out changes.

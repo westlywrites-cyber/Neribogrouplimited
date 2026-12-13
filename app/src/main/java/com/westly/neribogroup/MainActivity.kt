@@ -207,11 +207,17 @@ private fun LoadingCompany() {
 @Composable
 private fun CrashNotice() {
     val context = LocalContext.current
-    var text by remember { mutableStateOf(CrashLog.read(context)) }
+    var text by remember { mutableStateOf<String?>(null) }
+    // The saved error or freeze is read in the background, so opening the app is never slowed down.
+    LaunchedEffect(Unit) {
+        text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            CrashLog.read(context) ?: CrashLog.readFreeze(context)
+        }
+    }
     val shown = text ?: return
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { },
-        title = { androidx.compose.material3.Text("The app stopped last time") },
+        title = { androidx.compose.material3.Text("The app stopped last time (copy this and send it)") },
         text = {
             androidx.compose.foundation.layout.Column(
                 modifier = androidx.compose.ui.Modifier
