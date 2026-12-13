@@ -11,13 +11,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.sp
+import com.westly.neribogroup.data.CrashLog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
@@ -105,6 +114,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // If the app ever stops, the reason is saved and shown the next time it opens.
+        CrashLog.install(this)
         enableEdgeToEdge()
         // The app uses its own theme, so the window behind the first frame follows the saved choice.
         val dark = getSharedPreferences("neribo_settings", MODE_PRIVATE).getBoolean("theme_dark", true)
@@ -132,15 +143,44 @@ class MainActivity : FragmentActivity() {
                         LoadingCompany()
                     }
                     BiometricGateNotice(gate)
+                    CrashNotice()
                 }
             }
         }
     }
 }
 
-/** The simple start-up screen shown while ledger.json is read in the background. */
+/** The start-up screen shown while ledger.json is read in the background. NCO shows the Dell boot picture. */
 @Composable
 private fun LoadingCompany() {
+    if (BuildConfig.CEO_ONLY) {
+        androidx.compose.foundation.layout.Column(
+            modifier = androidx.compose.ui.Modifier
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Color.Black),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+        ) {
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(R.drawable.dell_logo),
+                contentDescription = null,
+                modifier = androidx.compose.ui.Modifier.size(96.dp)
+            )
+            androidx.compose.foundation.layout.Spacer(modifier = androidx.compose.ui.Modifier.height(22.dp))
+            androidx.compose.material3.CircularProgressIndicator(
+                color = androidx.compose.ui.graphics.Color.White,
+                modifier = androidx.compose.ui.Modifier.size(24.dp),
+                strokeWidth = 2.dp
+            )
+            androidx.compose.foundation.layout.Spacer(modifier = androidx.compose.ui.Modifier.height(10.dp))
+            androidx.compose.material3.Text(
+                text = "Starting Windows…",
+                color = androidx.compose.ui.graphics.Color.White,
+                fontSize = 13.sp
+            )
+        }
+        return
+    }
     androidx.compose.material3.Surface(
         modifier = androidx.compose.ui.Modifier.fillMaxSize(),
         color = androidx.compose.material3.MaterialTheme.colorScheme.background
@@ -161,6 +201,40 @@ private fun LoadingCompany() {
             }
         }
     }
+}
+
+/** After a crash: shows the saved error once, so it can be copied and sent for fixing. */
+@Composable
+private fun CrashNotice() {
+    val context = LocalContext.current
+    var text by remember { mutableStateOf(CrashLog.read(context)) }
+    val shown = text ?: return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { },
+        title = { androidx.compose.material3.Text("The app stopped last time") },
+        text = {
+            androidx.compose.foundation.layout.Column(
+                modifier = androidx.compose.ui.Modifier
+                    .height(320.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                androidx.compose.material3.Text(text = shown, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("crash", shown))
+                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+            }) { androidx.compose.material3.Text("Copy") }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                CrashLog.clear(context)
+                text = null
+            }) { androidx.compose.material3.Text("Close") }
+        }
+    )
 }
 
 @Composable

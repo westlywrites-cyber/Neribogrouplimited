@@ -1,3 +1,14 @@
+# Phase 1 follow-up: Dell boot start screen for NCO + crash reporter (NOT yet compiled or tested on a phone)
+
+Backend: NOT touched. No SQL.
+
+- NCO: while the company file loads, the screen now looks like the Dell starting (black, Dell logo, spinner, "Starting Windows...")
+  instead of "Loading your company...". Neribo Group and Storage Room keep the plain loading screen.
+- Crash reporter (all three apps): if the app ever stops, the error is saved in a small file inside the app. The next time the app
+  opens, a box shows the error with Copy and Close buttons, so it can be sent for fixing. Nothing is sent anywhere by itself.
+- Changed: MainActivity.kt. New: data/CrashLog.kt.
+- This does NOT fix the crash that happened when a phone call arrived; it is there to find out why. Not compiled here.
+
 # Speed fix, phase 1: no more freezing (NOT yet compiled or tested on a phone)
 
 Backend: NOT touched. No SQL in this update. The data format is the same (ledger.json), so old backups still import.
