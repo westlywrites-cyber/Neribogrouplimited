@@ -531,6 +531,16 @@ fun DellOfficeScreen(
         }
     }
 
+    // Two Back presses faster than the screen can redraw crash the navigation library inside the OPay window (a known bug in
+    // version 2.8.0). A second Back within a third of a second is ignored.
+    val lastBackAt = remember { longArrayOf(0L) }
+    fun sendBack() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastBackAt[0] < 350L) return
+        lastBackAt[0] = now
+        backOwner?.onBackPressedDispatcher?.onBackPressed()
+    }
+
     fun mouseLeftClick() {
         if (phase != DellPhase.ON || screenSize.width == 0 || pointer.x < 0f) return
         mouseUsed = true
@@ -542,7 +552,7 @@ fun DellOfficeScreen(
         if (phase != DellPhase.ON) return
         if (DellLock.locked || DellLock.screenOff) return
         if (nav.wifiOpen) nav.wifiOpen = false
-        else if (appOpen) backOwner?.onBackPressedDispatcher?.onBackPressed()
+        else if (appOpen) sendBack()
         else if (nav.startOpen) nav.startOpen = false
     }
 
@@ -563,7 +573,7 @@ fun DellOfficeScreen(
                 // On the desktop the keys work the icons and the Start menu, so the screen never has to be touched.
                 shift = false
             } else if (code == AndroidKeyEvent.KEYCODE_ESCAPE) {
-                backOwner?.onBackPressedDispatcher?.onBackPressed()
+                sendBack()
             } else if (code == AndroidKeyEvent.KEYCODE_DPAD_UP || code == AndroidKeyEvent.KEYCODE_DPAD_DOWN) {
                 // Shift + Up or Down scrolls the page. Up or Down alone moves the pointer.
                 if (shift) scrollPage(code == AndroidKeyEvent.KEYCODE_DPAD_DOWN)

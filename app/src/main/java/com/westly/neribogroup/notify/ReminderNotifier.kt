@@ -14,6 +14,7 @@ import android.os.Build
 import android.util.Log
 import com.westly.neribogroup.MainActivity
 import com.westly.neribogroup.R
+import com.westly.neribogroup.data.Ledger
 import com.westly.neribogroup.data.LedgerStorage
 import com.westly.neribogroup.feature.storageroom.RoomBackup
 
@@ -31,12 +32,13 @@ object ReminderNotifier {
 
     /** Checks everything now. Safe to call from any thread, and it never throws. */
     @Synchronized
-    fun run(context: Context) {
+    fun run(context: Context, knownLedger: Ledger? = null) {
         try {
             val app = context.applicationContext
             val now = System.currentTimeMillis()
             val reminders = ArrayList<Reminder>()
-            val ledger = LedgerStorage.peek(app)
+            // When the app is open, the company is already in memory: reading and parsing the whole file again would fill the memory.
+            val ledger = knownLedger ?: LedgerStorage.peek(app)
             if (ledger != null) reminders.addAll(ReminderRules.forLedger(ledger, now))
             reminders.addAll(ReminderRules.forServer(app, now))
             if (reminders.isNotEmpty()) deliver(app, reminders, now)

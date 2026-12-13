@@ -1,3 +1,19 @@
+# Phase 1d: start-up memory and a Back crash in the OPay window (NOT yet compiled or tested on a phone)
+
+Backend: NOT touched. No SQL. Data format unchanged.
+
+- Freeze report (Storage Room, on the PIN screen, just after start): the main thread again waited for memory cleaning. At start-up the app read
+  and parsed the whole company file twice at the same time (the loader, and the reminder check that runs on every resume) and then ran the sync
+  check, so the memory filled up.
+  - The reminder check now waits until the company is loaded and uses it from memory instead of reading the file again.
+  - Turning the whole company into text or back (load, peek, toJsonShared) now goes one at a time (LedgerStorage.heavy), so these big jobs never pile up.
+  - The start-up sync check starts 2.5 seconds after the company is loaded.
+- Crash report (NCO, OPay window): IndexOutOfBoundsException in androidx.navigation.compose NavHost (version 2.8.0, a known bug with two Back
+  presses in a row). The Dell Back (right mouse button and Esc) now ignores a second Back within 350 ms.
+  If it still happens, the library version in gradle/libs.versions.toml (navigationCompose) needs to be raised; that file is outside app/.
+- Changed: data/LedgerStorage.kt, notify/ReminderNotifier.kt, MainActivity.kt, AppViewModel.kt, feature/dell/DellOfficeScreen.kt.
+- Not measured on a phone.
+
 # Phase 1c: less memory churn after an edit (NOT yet compiled or tested on a phone)
 
 Backend: NOT touched. No SQL. Data format unchanged.

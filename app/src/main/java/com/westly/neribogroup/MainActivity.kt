@@ -104,7 +104,18 @@ class MainActivity : FragmentActivity() {
         cloudVm.onAppResumed()
         // Check the reminders (payments, renewals, storage, servers) every time the app is opened.
         val app = applicationContext
-        Thread { ReminderNotifier.run(app) }.start()
+        Thread {
+            runCatching {
+                // Wait until the company is loaded, then use it from memory (no second read of the whole file at start-up).
+                var waited = 0
+                while (!cloudVm.ledgerReady && waited < 120) {
+                    Thread.sleep(500)
+                    waited++
+                }
+                Thread.sleep(3000)
+                ReminderNotifier.run(app, if (cloudVm.ledgerReady) cloudVm.ledger else null)
+            }
+        }.start()
     }
 
     override fun onPause() {

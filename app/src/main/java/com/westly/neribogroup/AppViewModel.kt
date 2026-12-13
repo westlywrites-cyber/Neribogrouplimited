@@ -917,7 +917,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 // The app was already resumed while loading: run the start-up work now.
-                if (appInForeground) onAppResumed()
+                // A short pause, so the loading garbage is cleaned before the sync check starts.
+                mainHandler.postDelayed({ if (appInForeground) onAppResumed() }, 2500L)
             }
         }
     }

@@ -12,7 +12,24 @@ object LedgerStorage {
 
     private const val FILE_NAME = "ledger.json"
 
-    fun load(context: Context): Ledger {
+    /**
+     * Turning the whole company into text, or text back into the company, needs a lot of memory. Only one thread at a time may do it,
+     * so these big jobs never pile up on top of each other (that filled the memory and froze the screen).
+     */
+    val heavyLock = java.util.concurrent.locks.ReentrantLock()
+
+    inline fun <T> heavy(block: () -> T): T {
+        heavyLock.lock()
+        try {
+            return block()
+        } finally {
+            heavyLock.unlock()
+        }
+    }
+
+    fun load(context: Context): Ledger = heavy { loadUnlocked(context) }
+
+    private fun loadUnlocked(context: Context): Ledger {
         val file = File(context.filesDir, FILE_NAME)
         if (!file.exists()) return Ledger().withSoftwareApp().withHostingApp().withSocialsSeeded(System.currentTimeMillis())
         return try {
@@ -28,7 +45,9 @@ object LedgerStorage {
      * Reads the saved ledger without touching the file (used by the reminders in the background).
      * Returns null when there is no saved ledger yet or it cannot be read.
      */
-    fun peek(context: Context): Ledger? {
+    fun peek(context: Context): Ledger? = heavy { peekUnlocked(context) }
+
+    private fun peekUnlocked(context: Context): Ledger? {
         val file = File(context.filesDir, FILE_NAME)
         if (!file.exists()) return null
         return try {
@@ -49,8 +68,6 @@ object LedgerStorage {
 
     private class SharedJson(val ledger: Ledger, val text: String)
 
-    private val sharedLock = Any()
-
     @Volatile
     private var sharedRef: java.lang.ref.SoftReference<SharedJson>? = null
 
@@ -61,7 +78,7 @@ object LedgerStorage {
      */
     fun toJsonShared(ledger: Ledger): String {
         sharedRef?.get()?.let { if (it.ledger === ledger) return it.text }
-        return synchronized(sharedLock) {
+        return heavy {
             val again = sharedRef?.get()
             if (again != null && again.ledger === ledger) {
                 again.text
