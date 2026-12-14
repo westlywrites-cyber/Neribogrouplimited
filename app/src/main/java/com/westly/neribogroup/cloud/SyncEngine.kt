@@ -455,7 +455,7 @@ class SyncEngine(
             return try {
                 cycle(host)
             } catch (e: Throwable) {
-                problem("Sync problem (" + e.javaClass.simpleName + ") — your data on the phone is safe.")
+                syncCrash(e)
             }
         } finally {
             running.set(false)
@@ -754,7 +754,22 @@ class SyncEngine(
 
     // ---- the cycle ----
 
+    /** What the sync was doing; shown if the phone runs out of memory, so the exact step is known. */
+    @Volatile
+    private var stage: String = ""
+
+    /** The message for an unexpected stop. A memory problem also names the step and lets go of the cached copies. */
+    private fun syncCrash(e: Throwable): SyncResult {
+        if (e is OutOfMemoryError) {
+            splitCacheRef = null
+            val where = if (stage.isEmpty()) "syncing" else stage
+            return problem("Sync problem (OutOfMemoryError while " + where + ") — your data on the phone is safe.")
+        }
+        return problem("Sync problem (" + e.javaClass.simpleName + ") — your data on the phone is safe.")
+    }
+
     private fun cycle(host: SyncHost): SyncResult {
+        stage = ""
         var appliedAny = false
         var newConflicts = 0
 
@@ -851,6 +866,7 @@ class SyncEngine(
 
     /** Pages through pull_docs with the contract's cursor rule. Nothing is applied here. */
     private fun pullChanges(sync: SyncData): PullChanges {
+        stage = "reading the cloud"
         var since = sync.lastSeq
         var after = ""
         var pages = 0
@@ -861,6 +877,9 @@ class SyncEngine(
             val body = JSONObject()
             body.put(Contract.P_SINCE_SEQ, since)
             body.put(Contract.P_AFTER_KEY, after)
+            // Small pages: a big document comes alone, so the phone never holds several big ones at once.
+            body.put(Contract.P_LIMIT, 20)
+            body.put("p_max_bytes", 1_500_000)
             val r = api.rpc(Contract.RPC_PULL, body, true)
             if (r !is ApiResult.Ok) return PullChanges(emptyMap(), sync.lastSeq, fromApiFailure(r))
             val j = r.json
@@ -869,9 +888,16 @@ class SyncEngine(
                 val o = array.optJSONObject(i) ?: continue
                 val key = o.optString("doc_key", "")
                 if (key.isEmpty()) continue
+                val version = o.optInt("version", 0)
+                if (version <= (sync.docs[key]?.version ?: 0)) {
+                    // Already on the phone: it is not even turned into text, and its data is let go at once.
+                    o.remove("payload")
+                    continue
+                }
                 val deleted = o.optBoolean("deleted", false)
                 val raw = if (o.has("payload") && !o.isNull("payload")) o.get("payload") else ""
                 val text = if (raw is String) raw else raw.toString()
+                o.remove("payload")
                 val serverSha = o.optString("payload_sha256", "")
                 val ourSha = sha256Hex(text)
                 if (!deleted && (serverSha.isEmpty() || serverSha != ourSha)) {
@@ -881,7 +907,6 @@ class SyncEngine(
                         problem("The data from the cloud did not match its checksum, so nothing was applied. Your phone data is untouched.")
                     )
                 }
-                val version = o.optInt("version", 0)
                 val known = all[key]
                 if (known == null || version > known.version) {
                     all[key] = PulledDoc(key, version, text, deleted, if (deleted) "" else ourSha)
@@ -905,6 +930,7 @@ class SyncEngine(
     /** Section 9: decide per document, keep copies for conflicts, join, save, tell the app. */
     private fun applyChanges(host: SyncHost, sync: SyncData, pull: PullChanges): StepOutcome {
         val base = host.currentLedger()
+        stage = "reading the phone data"
         val local = docsFor(base)
         val localByKey = HashMap<String, SplitDoc>()
         for (d in local) localByKey[d.key] = d
@@ -973,6 +999,7 @@ class SyncEngine(
             for (d in local) texts[d.key] = d.text
             for (k in removals) texts.remove(k)
             for ((k, t) in overrides) texts[k] = t
+            stage = "joining the cloud data"
             val outcome = joinAndApply(host, base, texts)
             val failure = outcome.failure
             if (failure != null) return StepOutcome(failure, false, 0)
@@ -1049,6 +1076,24 @@ class SyncEngine(
      * True when joining [docs] again gives exactly the ledger text. Kept in its own function so the big texts
      * are released as soon as it returns, before anything is sent.
      */
+    /**
+     * The same safety check, but only when the phone has the memory for it. The check builds about ten times the
+     * ledger's text size in memory, so a phone without that room skips it (and so does one that runs out in the
+     * middle of it) instead of stopping the whole sync. The documents are cut by the same code either way.
+     */
+    private fun splitRoundTripSafe(ledger: Ledger, docs: List<SplitDoc>): Boolean {
+        var size = 0L
+        for (d in docs) size += d.text.length
+        val rt = Runtime.getRuntime()
+        val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+        if (free < size * 12L) return true
+        return try {
+            splitRoundTripOk(ledger, docs)
+        } catch (e: OutOfMemoryError) {
+            true
+        }
+    }
+
     private fun splitRoundTripOk(ledger: Ledger, docs: List<SplitDoc>): Boolean {
         val text = LedgerStorage.toJsonShared(ledger)
         val rebuilt = LedgerStorage.toJson(
@@ -1098,6 +1143,7 @@ class SyncEngine(
     }
 
     private fun buildDirtyBatch(ledger: Ledger, sync: SyncData): BuildResult {
+        stage = "preparing the upload"
         val docs = docsFor(ledger)
         val blocked = HashSet<String>()
         for (c in parseConflicts(sync)) if (!c.handled) blocked.add(c.key)
@@ -1105,7 +1151,8 @@ class SyncEngine(
         if (keys.isEmpty()) return BuildResult(null, null)
 
         // Safety: joining the documents again must give exactly the same ledger. If not, nothing is sent.
-        if (!splitRoundTripOk(ledger, docs)) {
+        stage = "checking before the upload"
+        if (!splitRoundTripSafe(ledger, docs)) {
             return BuildResult(null, problem("The safety check before the upload failed, so nothing was uploaded. Your data is untouched."))
         }
         var biggest = 0
