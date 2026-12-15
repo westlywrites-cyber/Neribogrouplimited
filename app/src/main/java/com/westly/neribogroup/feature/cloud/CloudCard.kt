@@ -164,6 +164,7 @@ fun CloudCard(
     var confirmSignOut by remember { mutableStateOf(false) }
     var restoreAsk by remember { mutableStateOf<HistoryRow?>(null) }
     var showDetails by remember { mutableStateOf(false) }
+    var showStage2 by remember { mutableStateOf(false) }
     val kind = cloudCardKind(state)
 
     FlatCard {
@@ -305,6 +306,13 @@ fun CloudCard(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !state.selfCheckRunning && !state.working
             )
+            if (state.signedIn) {
+                TintedButton(
+                    text = "New loading (test)",
+                    onClick = { showStage2 = true },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 
@@ -369,6 +377,9 @@ fun CloudCard(
     }
     if (selfCheckLines != null) {
         SelfCheckDialog(lines = selfCheckLines, onClose = onCloseSelfCheck)
+    }
+    if (showStage2) {
+        Stage2TestDialog(onClose = { showStage2 = false })
     }
 }
 
