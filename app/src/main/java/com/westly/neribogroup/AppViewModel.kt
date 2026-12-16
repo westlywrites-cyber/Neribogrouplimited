@@ -15,7 +15,11 @@ import com.westly.neribogroup.cloud.LedgerSplitter
 import com.westly.neribogroup.cloud.Stage2Flags
 import com.westly.neribogroup.cloud.Stage2LedgerLoader
 import com.westly.neribogroup.cloud.Stage2Mode
+import com.westly.neribogroup.cloud.Stage2Api
 import com.westly.neribogroup.cloud.Stage2Repository
+import com.westly.neribogroup.cloud.Stage2Result
+import com.westly.neribogroup.cloud.Stage2Saver
+import com.westly.neribogroup.cloud.SupabaseApi
 import com.westly.neribogroup.cloud.AiDone
 import com.westly.neribogroup.cloud.AiJobEngine
 import com.westly.neribogroup.cloud.AiJobHost
@@ -36,12 +40,10 @@ import com.westly.neribogroup.cloud.CloudStatus
 import com.westly.neribogroup.cloud.HistoryDoc
 import com.westly.neribogroup.cloud.HistoryOutcome
 import com.westly.neribogroup.cloud.LinkOutcome
-import com.westly.neribogroup.cloud.LedgerSplitter
 import com.westly.neribogroup.cloud.MediaSync
 import com.westly.neribogroup.cloud.sha256Hex
 import com.westly.neribogroup.cloud.RestoreOutcome
 import com.westly.neribogroup.cloud.StorageRoomCloud
-import com.westly.neribogroup.cloud.SupabaseApi
 import com.westly.neribogroup.cloud.SyncHost
 import com.westly.neribogroup.cloud.SyncResult
 import com.westly.neribogroup.cloud.SyncRules
@@ -915,9 +917,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var stage2NoticeAt = 0L
 
     /** A short message for the person. At most one every 20 seconds, so an automatic save attempt cannot flood the screen. */
-    private fun stage2Notice(text: String) {
+    private fun stage2Notice(text: String, force: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
-        if (now - stage2NoticeAt < 20_000L) return
+        if (!force && now - stage2NoticeAt < 20_000L) return
         stage2NoticeAt = now
         mainHandler.post {
             android.widget.Toast.makeText(getApplication<Application>(), text, android.widget.Toast.LENGTH_LONG).show()
@@ -925,6 +927,118 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun stage2NotSaved() = stage2Notice("New saving is not switched on yet. Nothing was changed.")
+
+    /** True while a Stage 2 save is on its way to the cloud. */
+    var stage2Saving by mutableStateOf(false)
+        private set
+
+    /** After the cloud said "not switched on", real saves are refused here for a few minutes without asking again. */
+    private var stage2GateOffUntil = 0L
+
+    /**
+     * Stage 2 saving: sends only what changed, all or nothing. The screen shows the new values only after the cloud
+     * confirmed. Until the cloud switch is on, the cloud refuses every real save and nothing changes.
+     */
+    private fun stage2Commit(newLedger: Ledger) {
+        if (stage2Saving) {
+            stage2Notice("Still saving. Wait a moment.", true)
+            return
+        }
+        if (SystemClock.elapsedRealtime() < stage2GateOffUntil) {
+            stage2NotSaved()
+            return
+        }
+        stage2Saving = true
+        val old = ledger
+        thread(start = true, name = "stage2-save") {
+            val result: Stage2Saver.Result = try {
+                Stage2Saver(getApplication()).commit(old, newLedger)
+            } catch (e: OutOfMemoryError) {
+                Stage2Saver.Result.Failed("The phone ran out of memory. Not saved.")
+            } catch (e: Exception) {
+                Stage2Saver.Result.Failed("Not saved: " + (e.message ?: e.javaClass.simpleName))
+            }
+            mainHandler.post {
+                stage2Saving = false
+                when (result) {
+                    is Stage2Saver.Result.Saved -> {
+                        ledger = newLedger
+                        stage2Notice("Saved ✓", true)
+                    }
+                    is Stage2Saver.Result.NotEnabled -> {
+                        stage2GateOffUntil = SystemClock.elapsedRealtime() + 300_000L
+                        stage2Notice("New saving is not switched on yet. Nothing was changed.", true)
+                    }
+                    is Stage2Saver.Result.Offline -> stage2Notice("No internet. Not saved.", true)
+                    is Stage2Saver.Result.SignIn -> stage2Notice("Please sign in again. Not saved.", true)
+                    is Stage2Saver.Result.Conflict -> {
+                        stage2Notice(result.message, true)
+                        stage2Reload()
+                    }
+                    is Stage2Saver.Result.Failed -> stage2Notice(result.message, true)
+                    is Stage2Saver.Result.Unconfirmed -> stage2Notice(result.message, true)
+                }
+            }
+        }
+    }
+
+    /** Refreshes the saved copy and replaces what is on screen with it (also re-opens the open app's users). */
+    private fun stage2Reload() {
+        thread(start = true, name = "stage2-reload") {
+            val ok = runCatching { Stage2Repository(getApplication()).refresh({ }, { false }).ok }.getOrDefault(false)
+            if (!ok) return@thread
+            val rebuilt = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
+                ?: return@thread
+            mainHandler.post {
+                if (Stage2Mode.lightActive && !stage2Saving) {
+                    ledger = rebuilt
+                    stage2Loading = null
+                    openAppId?.let { ensureAppLoaded(it) }
+                }
+            }
+        }
+    }
+
+    /** Stage 2 self-check: compares the saved copy with the cloud and reports unconfirmed saves. */
+    private fun stage2SelfCheck() {
+        if (selfCheckRunning) return
+        selfCheckRunning = true
+        thread(start = true, name = "stage2-check") {
+            val lines = ArrayList<CheckLine>()
+            try {
+                val cache = com.westly.neribogroup.data.Stage2Cache.get(getApplication())
+                val ready = Stage2LedgerLoader.isReady(getApplication())
+                lines.add(CheckLine("Saved copy", ready, if (ready) "Complete." else "Not complete. Open Settings, Cloud, New loading (test) and load it."))
+                val pending = cache.journalPendingCount()
+                lines.add(CheckLine("Unconfirmed saves", pending == 0, if (pending == 0) "None." else pending.toString() + " waiting to be confirmed."))
+                when (val s = Stage2Api(SupabaseApi(cloudConfig)).summary()) {
+                    is Stage2Result.Ok -> {
+                        var apps = 0
+                        val off = ArrayList<String>()
+                        for (d in s.value) {
+                            if (!d.docKey.startsWith("app:")) continue
+                            apps++
+                            val saved = cache.count(d.docKey, "users")
+                            if (saved != d.users) off.add(d.docKey.takeLast(6) + " (" + saved + " of " + d.users + ")")
+                        }
+                        lines.add(
+                            CheckLine(
+                                "Users in the saved copy", off.isEmpty(),
+                                if (off.isEmpty()) "All $apps apps match the cloud." else "Different: " + off.joinToString(", ")
+                            )
+                        )
+                    }
+                    is Stage2Result.Failed -> lines.add(CheckLine("Cloud", false, s.message))
+                }
+            } catch (e: Throwable) {
+                lines.add(CheckLine("Self-check", false, "It could not run. Your data is untouched."))
+            }
+            mainHandler.post {
+                selfCheckRunning = false
+                selfCheckLines = lines
+            }
+        }
+    }
 
     /**
      * Stage 2: loads the users of ONE app (the one that is open) and releases the users of every other app, so at
@@ -961,12 +1075,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Stage 2: asks the cloud for anything new and, when the saved copy changed, shows it (only when no app's users are open). */
     private fun stage2BackgroundRefresh() {
         thread(start = true, name = "stage2-refresh") {
+            // First finish any save whose answer was never seen (the same request is re-sent with the same id).
+            val pending = runCatching { Stage2Saver(getApplication()).resolvePending() }.getOrNull()
+            if (pending != null) {
+                mainHandler.post { stage2Notice((pending as? Stage2Saver.Result.Unconfirmed)?.message ?: "A save is still unconfirmed.", true) }
+            }
             val ok = runCatching { Stage2Repository(getApplication()).refresh({ }, { false }).ok }.getOrDefault(false)
             if (!ok) return@thread
             val rebuilt = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
                 ?: return@thread
             mainHandler.post {
-                if (Stage2Mode.lightActive && stage2Loading == null && ledger.apps.none { it.usersLoaded && it.userStats != null }) {
+                if (Stage2Mode.lightActive && !stage2Saving && stage2Loading == null && ledger.apps.none { it.usersLoaded && it.userStats != null }) {
                     ledger = rebuilt
                 }
             }
@@ -1165,7 +1284,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun runSelfCheck() {
         if (Stage2Mode.lightActive) {
-            stage2Notice("The self-check is not available while the new loading is on.")
+            stage2SelfCheck()
             return
         }
         if (selfCheckRunning || cloudWorking || cloudHistory.restoring) return
@@ -1752,7 +1871,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun saveLedger(newLedger: Ledger) {
         if (!ledgerReady) return
         if (Stage2Mode.lightActive) {
-            stage2NotSaved()
+            stage2Commit(newLedger)
             return
         }
         ledger = newLedger
@@ -1797,8 +1916,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Rolls every dice of one app for today. Allowed once per calendar day. */
     fun rollApp(id: String) {
         if (Stage2Mode.lightActive) {
-            stage2NotSaved()
-            return
+            val target = ledger.apps.firstOrNull { it.id == id }
+            if (target == null || !target.usersLoaded) {
+                ensureAppLoaded(id)
+                stage2Notice("Loading this app's users. Tap Roll again in a moment.", true)
+                return
+            }
         }
         if (id == SOFTWARE_APP_ID) return
         val target = ledger.apps.firstOrNull { it.id == id } ?: return

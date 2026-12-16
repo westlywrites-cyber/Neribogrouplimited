@@ -24,7 +24,7 @@ class ChangedRow(
  * small pages and open without internet. It is a separate file (stage2_cache.db); it never touches ledger.json.
  */
 class Stage2Cache private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "stage2_cache.db", null, 2) {
+    SQLiteOpenHelper(context.applicationContext, "stage2_cache.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE heads (doc_key TEXT PRIMARY KEY, version INTEGER NOT NULL, data TEXT NOT NULL)")
@@ -38,11 +38,21 @@ class Stage2Cache private constructor(context: Context) :
                 "PRIMARY KEY (doc_key, kind))"
         )
         createVersion2(db)
+        createVersion3(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version 2 adds two tables. Nothing that already exists is touched.
+        // Later versions only add tables. Nothing that already exists is touched.
         if (oldVersion < 2) createVersion2(db)
+        if (oldVersion < 3) createVersion3(db)
+    }
+
+    /** Version 3: the save journal (one row per request that was started and is not finished). */
+    private fun createVersion3(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS journal (op_id TEXT PRIMARY KEY, group_id TEXT NOT NULL, idx INTEGER NOT NULL, " +
+                "total INTEGER NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL)"
+        )
     }
 
     private fun createVersion2(db: SQLiteDatabase) {
@@ -201,6 +211,65 @@ class Stage2Cache private constructor(context: Context) :
             while (c.moveToNext()) out.add(CachedRow(c.getString(0), c.getLong(1), c.getLong(2), c.getString(3)))
         }
         return out
+    }
+
+    /** The saved version of one record, or null when it is not in the saved copy. */
+    fun rowVersion(docKey: String, kind: String, id: String): Long? {
+        readableDatabase.rawQuery(
+            "SELECT version FROM rows WHERE doc_key = ? AND kind = ? AND id = ?", arrayOf(docKey, kind, id)
+        ).use { c -> return if (c.moveToFirst()) c.getLong(0) else null }
+    }
+
+    /** (smallest ord, largest ord) of a saved list, or (0, 0) when it is empty. */
+    fun ordRange(docKey: String, kind: String): Pair<Long, Long> {
+        readableDatabase.rawQuery(
+            "SELECT MIN(ord), MAX(ord), COUNT(*) FROM rows WHERE doc_key = ? AND kind = ?", arrayOf(docKey, kind)
+        ).use { c ->
+            return if (c.moveToFirst() && c.getLong(2) > 0L) Pair(c.getLong(0), c.getLong(1)) else Pair(0L, 0L)
+        }
+    }
+
+    fun deleteHead(docKey: String) {
+        writableDatabase.delete("heads", "doc_key = ?", arrayOf(docKey))
+    }
+
+    fun journalAdd(opId: String, groupId: String, idx: Int, total: Int, payload: String) {
+        val v = ContentValues()
+        v.put("op_id", opId)
+        v.put("group_id", groupId)
+        v.put("idx", idx)
+        v.put("total", total)
+        v.put("state", "pending")
+        v.put("payload", payload)
+        v.put("created", System.currentTimeMillis())
+        writableDatabase.insertWithOnConflict("journal", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** Requests that were started and not finished, oldest first: (op id, group id, idx, total, payload). */
+    fun journalPending(): List<List<String>> {
+        val out = ArrayList<List<String>>()
+        readableDatabase.rawQuery(
+            "SELECT op_id, group_id, idx, total, payload FROM journal WHERE state = 'pending' ORDER BY created, idx", null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(listOf(c.getString(0), c.getString(1), c.getInt(2).toString(), c.getInt(3).toString(), c.getString(4)))
+            }
+        }
+        return out
+    }
+
+    fun journalPendingCount(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM journal WHERE state = 'pending'", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun journalDone(opId: String) {
+        writableDatabase.delete("journal", "op_id = ?", arrayOf(opId))
+    }
+
+    fun journalClearGroup(groupId: String) {
+        writableDatabase.delete("journal", "group_id = ?", arrayOf(groupId))
     }
 
     /** Writes the small index row of one user (the numbers the counts need). A row that cannot be read is skipped. */

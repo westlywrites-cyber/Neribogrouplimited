@@ -988,6 +988,12 @@ object LedgerStorage {
         )
     }
 
+    /** Stage 2: writes user records exactly like the old saver does. */
+    fun usersToJsonArray(users: List<AppUser>): JSONArray = usersToJson(users)
+
+    /** Stage 2: writes plan-history records exactly like the old saver does. */
+    fun planHistoryToJsonArray(list: List<PlanEvent>): JSONArray = planHistoryToJson(list)
+
     /** Stage 2: reads user records exactly like the old loader does. */
     fun parseUsers(array: JSONArray?): List<AppUser> = jsonToUsers(array)
 

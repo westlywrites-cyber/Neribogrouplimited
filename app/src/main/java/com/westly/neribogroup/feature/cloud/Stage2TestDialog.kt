@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.westly.neribogroup.cloud.RefreshResult
 import com.westly.neribogroup.cloud.Stage2Flags
 import com.westly.neribogroup.cloud.Stage2Repository
+import com.westly.neribogroup.cloud.Stage2Saver
 import com.westly.neribogroup.feature.common.NeriboDialog
 import com.westly.neribogroup.feature.common.TintedButton
 import kotlinx.coroutines.Dispatchers
@@ -129,12 +130,37 @@ fun Stage2TestDialog(onClose: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 enabled = on && !busy
             )
+            TintedButton(
+                text = if (busy) "Please wait…" else "Test saving (safe)",
+                onClick = {
+                    stop.set(false)
+                    busy = true
+                    status = "Testing the save path with test records only…"
+                    report = emptyList()
+                    scope.launch {
+                        val lines = withContext(Dispatchers.IO) {
+                            try {
+                                Stage2Saver(context).runSandboxTest()
+                            } catch (e: OutOfMemoryError) {
+                                listOf("The phone ran out of memory.")
+                            } catch (e: Exception) {
+                                listOf("Could not test: " + (e.message ?: e.javaClass.simpleName))
+                            }
+                        }
+                        status = "Test finished. No real data was touched."
+                        report = lines
+                        busy = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy
+            )
             if (status.isNotEmpty()) {
                 Text(text = status, style = MaterialTheme.typography.bodyMedium)
             }
             if (report.isNotEmpty()) {
                 Text(
-                    text = "What the saved copy holds",
+                    text = "Result",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 6.dp)

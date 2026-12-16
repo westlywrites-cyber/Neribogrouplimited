@@ -1,6 +1,7 @@
 package com.westly.neribogroup.cloud
 
 import com.westly.neribogroup.data.ChangedRow
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** One document in the cloud's list: its key, version and how many users it has. */
@@ -15,6 +16,24 @@ class ChangesPage(val items: List<ChangedRow>, val more: Boolean, val serverNow:
 sealed class Stage2Result<out T> {
     class Ok<T>(val value: T) : Stage2Result<T>()
     class Failed(val message: String) : Stage2Result<Nothing>()
+}
+
+/** The answer of a save request. Exactly one of these always applies. */
+sealed class SaveOutcome {
+    /** Everything was applied. [versions] maps "docKey|kind|id" to the new version. */
+    class Applied(val versions: Map<String, Long>) : SaveOutcome()
+
+    /** Nothing was applied: something changed elsewhere. [keys] are "docKey|kind|id". */
+    class Conflict(val keys: List<String>) : SaveOutcome()
+
+    /** Nothing was applied, and the cloud said why ([code], for example stage2_not_enabled). */
+    class Refused(val code: String, val message: String) : SaveOutcome()
+
+    /** It is not known whether the request arrived (no answer). The same request can be sent again safely. */
+    class Unknown(val reason: String) : SaveOutcome()
+
+    /** The login must be renewed. Nothing was applied. */
+    object SignIn : SaveOutcome()
 }
 
 /** Stage 2 read calls. Read only: nothing here can change data in the cloud. Blocking: call from a background thread. */
@@ -88,6 +107,58 @@ class Stage2Api(private val api: SupabaseApi) {
                 }
             }
             else -> Stage2Result.Failed(describe(r))
+        }
+    }
+
+    /** The real save (works only when the cloud switch is on). One call = all or nothing. */
+    fun saveChanges(opId: String, deviceId: String, changes: JSONArray): SaveOutcome =
+        save("save_changes", opId, deviceId, changes)
+
+    /** The safe test save: only accepts test records. */
+    fun saveTestChanges(opId: String, deviceId: String, changes: JSONArray): SaveOutcome =
+        save("save_test_changes", opId, deviceId, changes)
+
+    /** Removes the test records. Returns true when the cloud answered ok. */
+    fun deleteTestData(): Boolean {
+        val r = api.rpc("delete_test_data", JSONObject())
+        return r is ApiResult.Ok && r.json.optString("status") == "ok"
+    }
+
+    private fun save(rpcName: String, opId: String, deviceId: String, changes: JSONArray): SaveOutcome {
+        val body = JSONObject().put("p_op_id", opId).put("p_device_id", deviceId).put("p_changes", changes)
+        return when (val r = api.rpc(rpcName, body)) {
+            is ApiResult.Ok -> when (r.json.optString("status")) {
+                "ok" -> {
+                    val versions = HashMap<String, Long>()
+                    val arr = r.json.optJSONArray("results")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            versions[o.optString("doc_key") + "|" + o.optString("kind") + "|" + o.optString("id")] =
+                                o.optLong("version")
+                        }
+                    }
+                    SaveOutcome.Applied(versions)
+                }
+                "conflict" -> {
+                    val keys = ArrayList<String>()
+                    val arr = r.json.optJSONArray("conflicts")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            keys.add(o.optString("doc_key") + "|" + o.optString("kind") + "|" + o.optString("id"))
+                        }
+                    }
+                    SaveOutcome.Conflict(keys)
+                }
+                else -> SaveOutcome.Refused("unexpected", "The cloud answered in a form the app did not expect.")
+            }
+            is ApiResult.AppError -> SaveOutcome.Refused(r.code, r.message)
+            is ApiResult.AuthExpired -> SaveOutcome.SignIn
+            is ApiResult.Offline -> SaveOutcome.Unknown("no answer")
+            is ApiResult.Http ->
+                if (r.code >= 500) SaveOutcome.Unknown("cloud error " + r.code)
+                else SaveOutcome.Refused("http_" + r.code, "The cloud refused the save (error " + r.code + ").")
         }
     }
 
