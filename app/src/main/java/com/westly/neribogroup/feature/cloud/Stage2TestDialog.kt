@@ -57,7 +57,7 @@ fun Stage2TestDialog(onClose: () -> Unit) {
     NeriboDialog(
         onDismiss = { if (!busy) onClose() },
         title = "New loading (test)",
-        subtitle = "Reads your data from the cloud in small pages. Nothing is changed."
+        subtitle = "Loads a saved copy of your cloud data. Nothing in the cloud is changed."
     ) {
         Column(
             modifier = Modifier
@@ -87,8 +87,8 @@ fun Stage2TestDialog(onClose: () -> Unit) {
                 )
             }
             Text(
-                text = if (on) "ON: the test below can run. The rest of the app still works the old way."
-                else "OFF: nothing new runs. This is the normal setting.",
+                text = if (on) "ON: the app opens from the saved copy the next time it starts. Load from cloud first. While it is on you can look at everything, but nothing can be saved or changed yet."
+                else "OFF: nothing new runs. This is the normal setting. Turn it off and reopen the app to go back to the old way.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

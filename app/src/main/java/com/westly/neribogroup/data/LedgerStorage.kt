@@ -102,6 +102,10 @@ object LedgerStorage {
      */
     @Synchronized
     private fun writeAtomic(context: Context, text: String) {
+        // Stage 2: while the app runs on the saved copy, ledger.json is frozen. It is the safety copy of the old way.
+        if (com.westly.neribogroup.cloud.Stage2Mode.lightActive) {
+            throw IllegalStateException("ledger.json is frozen while the new loading is on")
+        }
         val file = File(context.filesDir, FILE_NAME)
         val temp = File(context.filesDir, "$FILE_NAME.tmp")
         java.io.FileOutputStream(temp).use { out ->
@@ -983,6 +987,12 @@ object LedgerStorage {
             offsiteMillis = maxOf(0L, o.optLong("offsiteMillis"))
         )
     }
+
+    /** Stage 2: reads user records exactly like the old loader does. */
+    fun parseUsers(array: JSONArray?): List<AppUser> = jsonToUsers(array)
+
+    /** Stage 2: reads plan-history records exactly like the old loader does. */
+    fun parsePlanHistory(array: JSONArray?): List<PlanEvent> = jsonToPlanHistory(array)
 
     private fun usersToJson(users: List<AppUser>): JSONArray {
         val array = JSONArray()

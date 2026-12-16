@@ -567,19 +567,17 @@ fun DeploySitesScreen(ledger: Ledger, onBack: () -> Unit) {
             }
         }
         items(apps, key = { it.id }) { app ->
-            val mine = app.users.filter { !it.simulated }
-            val diceUsers = app.users.filter { it.simulated }
             FlatCard {
                 Text(app.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(formatCount(app.totalSites) + " sites for " + formatCount(app.totalUsers) + " users")
                 Text(
-                    "Users you added: " + mine.size + " with " + mine.sumOf { maxOf(1, it.sites) } + " sites",
+                    "Users you added: " + app.ownUserCount + " with " + app.ownUserSites + " sites",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "Users the dice added: " + formatCount(diceUsers.size.toLong() + app.audienceFree) + " with " +
-                        formatCount(diceUsers.sumOf { maxOf(1, it.sites).toLong() } + app.audienceFree) + " sites",
+                    "Users the dice added: " + formatCount(app.diceUserCount + app.audienceFree) + " with " +
+                        formatCount(app.diceUserSites + app.audienceFree) + " sites",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

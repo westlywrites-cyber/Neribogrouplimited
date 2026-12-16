@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONObject
 
 /** One saved record of a list. [data] is the record as JSON text. */
 class CachedRow(val id: String, val ord: Long, val version: Long, val data: String)
@@ -23,7 +24,7 @@ class ChangedRow(
  * small pages and open without internet. It is a separate file (stage2_cache.db); it never touches ledger.json.
  */
 class Stage2Cache private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "stage2_cache.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "stage2_cache.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE heads (doc_key TEXT PRIMARY KEY, version INTEGER NOT NULL, data TEXT NOT NULL)")
@@ -36,10 +37,39 @@ class Stage2Cache private constructor(context: Context) :
             "CREATE TABLE marks (doc_key TEXT NOT NULL, kind TEXT NOT NULL, since TEXT NOT NULL, " +
                 "PRIMARY KEY (doc_key, kind))"
         )
+        createVersion2(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Nothing to upgrade yet (version 1).
+        // Version 2 adds two tables. Nothing that already exists is touched.
+        if (oldVersion < 2) createVersion2(db)
+    }
+
+    private fun createVersion2(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS user_index (doc_key TEXT NOT NULL, id TEXT NOT NULL, plan TEXT NOT NULL, " +
+                "ch TEXT NOT NULL, added INTEGER NOT NULL, pstart INTEGER NOT NULL, pexp INTEGER NOT NULL, " +
+                "seen INTEGER NOT NULL, sim INTEGER NOT NULL, sites INTEGER NOT NULL, cs INTEGER NOT NULL, " +
+                "PRIMARY KEY (doc_key, id))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS ui_added ON user_index (doc_key, added)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS ui_pstart ON user_index (doc_key, plan, pstart)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS ui_seen ON user_index (doc_key, seen)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS ui_pexp ON user_index (doc_key, plan, pexp)")
+    }
+
+    fun meta(key: String): String? {
+        readableDatabase.rawQuery("SELECT v FROM meta WHERE k = ?", arrayOf(key)).use { c ->
+            return if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    fun setMeta(key: String, value: String) {
+        val v = ContentValues()
+        v.put("k", key)
+        v.put("v", value)
+        writableDatabase.insertWithOnConflict("meta", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     /** Every saved document key. */
@@ -88,6 +118,7 @@ class Stage2Cache private constructor(context: Context) :
                 db.delete("heads", "doc_key = ?", arrayOf(k))
                 db.delete("rows", "doc_key = ?", arrayOf(k))
                 db.delete("marks", "doc_key = ?", arrayOf(k))
+                db.delete("user_index", "doc_key = ?", arrayOf(k))
             }
             db.setTransactionSuccessful()
         } finally {
@@ -104,7 +135,9 @@ class Stage2Cache private constructor(context: Context) :
             for (r in items) {
                 if (r.deleted) {
                     db.delete("rows", "doc_key = ? AND kind = ? AND id = ?", arrayOf(docKey, kind, r.id))
+                    if (kind == "users") db.delete("user_index", "doc_key = ? AND id = ?", arrayOf(docKey, r.id))
                 } else {
+                    if (kind == "users") putIndexRow(db, docKey, r.id, r.data)
                     val v = ContentValues()
                     v.put("doc_key", docKey)
                     v.put("kind", kind)
@@ -167,6 +200,90 @@ class Stage2Cache private constructor(context: Context) :
         readableDatabase.rawQuery(sql, args).use { c ->
             while (c.moveToNext()) out.add(CachedRow(c.getString(0), c.getLong(1), c.getLong(2), c.getString(3)))
         }
+        return out
+    }
+
+    /** Writes the small index row of one user (the numbers the counts need). A row that cannot be read is skipped. */
+    private fun putIndexRow(db: SQLiteDatabase, docKey: String, id: String, data: String) {
+        try {
+            val o = JSONObject(data)
+            val added = o.optLong("addedMillis")
+            val la = o.optLong("la")
+            val v = ContentValues()
+            v.put("doc_key", docKey)
+            v.put("id", id)
+            v.put("plan", o.optString("plan", "FREE"))
+            v.put("ch", o.optString("ch", "PLAY"))
+            v.put("added", added)
+            v.put("pstart", o.optLong("planStart"))
+            v.put("pexp", o.optLong("planExpiry"))
+            v.put("seen", if (la > 0L) la else added)
+            v.put("sim", if (o.optBoolean("simulated")) 1 else 0)
+            v.put("sites", o.optInt("st"))
+            v.put("cs", if (o.has("cs")) maxOf(0L, o.optLong("cs")) else -1L)
+            db.insertWithOnConflict("user_index", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (e: Exception) {
+            // Skipped on purpose: the count check after a refresh reports any difference.
+        }
+    }
+
+    /** Makes sure every saved user of [docKey] has an index row. Does nothing when the index is already complete. */
+    fun ensureUserIndex(docKey: String) {
+        val db = writableDatabase
+        if (count(docKey, "users") == indexCount(docKey, "1 = 1", emptyArray())) return
+        db.delete("user_index", "doc_key = ?", arrayOf(docKey))
+        var afterOrd: Long? = null
+        var afterId: String? = null
+        while (true) {
+            val page = page(docKey, "users", afterOrd, afterId, 500)
+            if (page.isEmpty()) break
+            db.beginTransaction()
+            try {
+                for (r in page) putIndexRow(db, docKey, r.id, r.data)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            val last = page.last()
+            afterOrd = last.ord
+            afterId = last.id
+            if (page.size < 500) break
+        }
+    }
+
+    /** Counts index rows of [docKey] that match [where] (a fixed piece of SQL written in this app, never user text). */
+    fun indexCount(docKey: String, where: String, args: Array<String>): Long {
+        val all = ArrayList<String>()
+        all.add(docKey)
+        all.addAll(args)
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM user_index WHERE doc_key = ? AND ($where)", all.toTypedArray()
+        ).use { c -> return if (c.moveToFirst()) c.getLong(0) else 0L }
+    }
+
+    fun indexChannelCounts(docKey: String): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT ch, COUNT(*) FROM user_index WHERE doc_key = ? GROUP BY ch", arrayOf(docKey)
+        ).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getInt(1) }
+        return out
+    }
+
+    /** (how many, sum of max(1, sites)) over the indexed users with [where]. */
+    fun indexSites(docKey: String, where: String): Pair<Long, Long> {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN sites < 1 THEN 1 ELSE sites END), 0) " +
+                "FROM user_index WHERE doc_key = ? AND ($where)", arrayOf(docKey)
+        ).use { c -> return if (c.moveToFirst()) Pair(c.getLong(0), c.getLong(1)) else Pair(0L, 0L) }
+    }
+
+    /** The saved records (as JSON text) of the Free users that have a typed storage amount. */
+    fun customStorageRecords(docKey: String): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.rawQuery(
+            "SELECT r.data FROM user_index i JOIN rows r ON r.doc_key = i.doc_key AND r.kind = 'users' AND r.id = i.id " +
+                "WHERE i.doc_key = ? AND i.cs >= 0 AND i.plan = 'FREE' ORDER BY r.ord, r.id", arrayOf(docKey)
+        ).use { c -> while (c.moveToNext()) out.add(c.getString(0)) }
         return out
     }
 

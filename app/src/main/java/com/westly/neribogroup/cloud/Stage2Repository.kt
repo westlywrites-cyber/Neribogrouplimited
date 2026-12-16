@@ -95,6 +95,14 @@ class Stage2Repository(context: Context) {
                     return fail("Check", "An app has " + d.users + " users in the cloud but " + saved + " saved. Refresh again.")
                 }
             }
+            // Prepare the small index the counts use (the first time this takes a little while).
+            for (d in docs) {
+                if (!d.docKey.startsWith("app:")) continue
+                if (isCancelled()) return RefreshResult(false, "Stopped. What was already saved is kept.")
+                progress("Preparing counts…")
+                cache.ensureUserIndex(d.docKey)
+            }
+            cache.setMeta(Stage2LedgerLoader.META_READY, System.currentTimeMillis().toString())
             return RefreshResult(true, "Saved copy is up to date (" + docs.size + " parts).")
         } catch (e: OutOfMemoryError) {
             return fail("Memory", "The phone ran out of memory. Close other apps and try again.")

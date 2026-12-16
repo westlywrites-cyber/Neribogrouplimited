@@ -11,6 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import com.westly.neribogroup.cloud.AiCounts
+import com.westly.neribogroup.cloud.LedgerSplitter
+import com.westly.neribogroup.cloud.Stage2Flags
+import com.westly.neribogroup.cloud.Stage2LedgerLoader
+import com.westly.neribogroup.cloud.Stage2Mode
+import com.westly.neribogroup.cloud.Stage2Repository
 import com.westly.neribogroup.cloud.AiDone
 import com.westly.neribogroup.cloud.AiJobEngine
 import com.westly.neribogroup.cloud.AiJobHost
@@ -897,11 +902,99 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- Stage 2 (new loading, read only in this version) ----
+
+    /** The app whose users are being loaded right now (Stage 2), or null. */
+    var stage2Loading by mutableStateOf<String?>(null)
+        private set
+
+    /** The app whose users could not be loaded (Stage 2), or null. */
+    var stage2LoadFailed by mutableStateOf<String?>(null)
+        private set
+
+    private var stage2NoticeAt = 0L
+
+    /** A short message for the person. At most one every 20 seconds, so an automatic save attempt cannot flood the screen. */
+    private fun stage2Notice(text: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - stage2NoticeAt < 20_000L) return
+        stage2NoticeAt = now
+        mainHandler.post {
+            android.widget.Toast.makeText(getApplication<Application>(), text, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun stage2NotSaved() = stage2Notice("New saving is not switched on yet. Nothing was changed.")
+
+    /**
+     * Stage 2: loads the users of ONE app (the one that is open) and releases the users of every other app, so at
+     * most one app's users are in memory. Does nothing in the old way.
+     */
+    fun ensureAppLoaded(appId: String) {
+        if (!Stage2Mode.lightActive) return
+        val app = ledger.apps.firstOrNull { it.id == appId } ?: return
+        if (app.usersLoaded || stage2Loading != null) return
+        stage2Loading = appId
+        stage2LoadFailed = null
+        thread(start = true, name = "stage2-users") {
+            val loaded = runCatching { Stage2LedgerLoader.loadAppUsers(getApplication(), LedgerSplitter.keyForApp(appId)) }
+                .getOrNull()
+            mainHandler.post {
+                stage2Loading = null
+                if (loaded == null) {
+                    stage2LoadFailed = appId
+                } else {
+                    ledger = ledger.copy(
+                        apps = ledger.apps.map { a ->
+                            when {
+                                a.id == appId -> a.copy(users = loaded.users, planHistory = loaded.planHistory, usersLoaded = true)
+                                a.usersLoaded && a.userStats != null -> a.copy(users = emptyList(), planHistory = emptyList(), usersLoaded = false)
+                                else -> a
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    /** Stage 2: asks the cloud for anything new and, when the saved copy changed, shows it (only when no app's users are open). */
+    private fun stage2BackgroundRefresh() {
+        thread(start = true, name = "stage2-refresh") {
+            val ok = runCatching { Stage2Repository(getApplication()).refresh({ }, { false }).ok }.getOrDefault(false)
+            if (!ok) return@thread
+            val rebuilt = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
+                ?: return@thread
+            mainHandler.post {
+                if (Stage2Mode.lightActive && stage2Loading == null && ledger.apps.none { it.usersLoaded && it.userStats != null }) {
+                    ledger = rebuilt
+                }
+            }
+        }
+    }
+
     init {
         cloudStatus = computeCloudStatus()
         cloudConflicts = buildConflictInfos(startSync)
         // Reading ledger.json (a big JSON file) happens on a background thread, never on the main thread.
         thread(start = true, name = "ledger-loader") {
+            // Stage 2: when the new loading is switched on and the saved copy is complete, open from it (ledger.json stays frozen).
+            if (Stage2Flags.isOn(getApplication())) {
+                val light = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
+                if (light != null) {
+                    mainHandler.post {
+                        Stage2Mode.lightActive = true
+                        ledger = light
+                        savedCasesClock = light.casesClockMillis
+                        savedSoftwareClock = light.software.clockMillis
+                        savedHostingClock = light.hosting.clockMillis
+                        // ledgerWriter.open() is NOT called: nothing can write ledger.json in this mode.
+                        ledgerReady = true
+                        stage2BackgroundRefresh()
+                    }
+                    return@thread
+                }
+            }
             val loaded = LedgerStorage.load(getApplication())
             mainHandler.post {
                 ledger = loaded
@@ -1071,6 +1164,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * When signed in, one normal Sync now runs first, so the cloud check compares the latest state.
      */
     fun runSelfCheck() {
+        if (Stage2Mode.lightActive) {
+            stage2Notice("The self-check is not available while the new loading is on.")
+            return
+        }
         if (selfCheckRunning || cloudWorking || cloudHistory.restoring) return
         selfCheckRunning = true
         val online = cloudSignedIn && cloudInitialized
@@ -1237,6 +1334,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * then one normal sync brings it to the phone through the safe apply path. Never runs beside a sync.
      */
     fun restoreHistoryVersion(version: Int) {
+        if (Stage2Mode.lightActive) {
+            stage2Notice("Restoring is not available while the new loading is on.")
+            return
+        }
         val h = cloudHistory
         val doc = h.selected ?: return
         if (!h.open || h.restoring || h.loadingRows) return
@@ -1317,6 +1418,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runCloudTask(task: ((Int) -> Unit) -> LinkOutcome) {
+        if (Stage2Mode.lightActive) {
+            stage2NotSaved()
+            return
+        }
         cloudWorking = true
         linkDialog = LinkDialog.NONE
         linkMessage = ""
@@ -1443,6 +1548,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runSyncTask(task: () -> SyncResult) {
+        if (Stage2Mode.lightActive) {
+            stage2Notice("Sync is off while the new loading is on.")
+            return
+        }
         if (!ledgerReady || cloudWorking || cloudSyncing) return
         if (cloudConfig.cloudMode != CloudMode.ON) {
             cloudSyncMessage = "Connect to the cloud first."
@@ -1571,6 +1680,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         appInForeground = true
         mainHandler.removeCallbacks(tickRunnable)
         mainHandler.postDelayed(tickRunnable, foregroundTickMillis())
+        // Stage 2 light mode: no AI ticks and no sync (nothing is saved or sent in this version).
+        if (Stage2Mode.lightActive) return
         mainHandler.removeCallbacks(aiTickRunnable)
         aiFastUntil = SystemClock.elapsedRealtime() + AI_BURST_MILLIS
         mainHandler.postDelayed(aiTickRunnable, AI_TICK_MILLIS)
@@ -1640,6 +1751,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveLedger(newLedger: Ledger) {
         if (!ledgerReady) return
+        if (Stage2Mode.lightActive) {
+            stage2NotSaved()
+            return
+        }
         ledger = newLedger
         savedCasesClock = newLedger.casesClockMillis
         savedSoftwareClock = newLedger.software.clockMillis
@@ -1681,6 +1796,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Rolls every dice of one app for today. Allowed once per calendar day. */
     fun rollApp(id: String) {
+        if (Stage2Mode.lightActive) {
+            stage2NotSaved()
+            return
+        }
         if (id == SOFTWARE_APP_ID) return
         val target = ledger.apps.firstOrNull { it.id == id } ?: return
         if (!AdvertBackend.needsBackend(target) || !cloudSignedIn) {
@@ -2664,9 +2783,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportJson(): String = LedgerStorage.toJson(ledger)
 
+    /**
+     * Stage 2: a backup file made from the light ledger would have no users in it, so exporting is stopped while the
+     * new loading is on. Returns true (after telling the person) when it is stopped.
+     */
+    fun exportBlockedInStage2(): Boolean {
+        if (!Stage2Mode.lightActive) return false
+        stage2Notice("Backup export is not available while the new loading is on.")
+        return true
+    }
+
     /** Returns true if the backup was valid and has replaced the current data. */
     /** Reads the backup text on a background thread, then replaces the company on the main thread. [onDone] runs on the main thread. */
     fun importJsonAsync(text: String?, onDone: (Boolean) -> Unit) {
+        if (Stage2Mode.lightActive) {
+            stage2Notice("Import is not available while the new loading is on.")
+            onDone(false)
+            return
+        }
         if (text == null || !ledgerReady) {
             onDone(false)
             return
@@ -2692,6 +2826,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importJson(text: String): Boolean {
+        if (Stage2Mode.lightActive) {
+            stage2Notice("Import is not available while the new loading is on.")
+            return false
+        }
         return try {
             val imported = LedgerStorage.fromJson(text).withSoftwareApp()
             openAppId = null

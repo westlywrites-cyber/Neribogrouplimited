@@ -38,6 +38,7 @@ import com.westly.neribogroup.feature.common.LocalNavMemory
 import com.westly.neribogroup.feature.common.LocalNavScope
 import com.westly.neribogroup.feature.appdetail.AppDashboardScreen
 import com.westly.neribogroup.cloud.CloudMode
+import com.westly.neribogroup.feature.cloud.Stage2LoadingScreen
 import com.westly.neribogroup.feature.cloud.AiCard
 import com.westly.neribogroup.feature.cloud.AiCardState
 import com.westly.neribogroup.feature.cloud.CloudCard
@@ -352,7 +353,7 @@ private fun NeriboRoot(vm: AppViewModel) {
         )
     }
 
-    val onExport: () -> Unit = { exportLauncher.launch("neribo-group-backup.json") }
+    val onExport: () -> Unit = { if (!vm.exportBlockedInStage2()) exportLauncher.launch("neribo-group-backup.json") }
     val onImport: () -> Unit = { importLauncher.launch(arrayOf("*/*")) }
 
     if (vm.dellOpen) {
@@ -442,6 +443,10 @@ private fun NeriboScreens(vm: AppViewModel, onExport: () -> Unit, onImport: () -
     val context = LocalContext.current
     val openDell: (() -> Unit)? = if (inDell) null else ({ vm.dellOpen = true })
     val openApp = vm.openAppId?.let { id -> vm.ledger.apps.firstOrNull { it.id == id } }
+    // Stage 2: when the app runs on the saved copy, the users of the app that is opened are loaded now (one app at a time).
+    LaunchedEffect(vm.openAppId) {
+        vm.openAppId?.let { vm.ensureAppLoaded(it) }
+    }
     val openStaff = vm.openStaffId?.let { id -> vm.ledger.staff.firstOrNull { it.id == id } }
     val openCase = vm.openCaseId?.let { id -> vm.ledger.cases.firstOrNull { it.id == id } }
     val openOffer = vm.openOfferId?.let { id -> vm.ledger.software.offers.firstOrNull { it.id == id } }
@@ -631,6 +636,13 @@ private fun NeriboScreens(vm: AppViewModel, onExport: () -> Unit, onImport: () -
             onEdit = { vm.updateHostingCustomer(it) },
             onRenew = { vm.renewHostingCustomer(it) },
             onDelete = { vm.deleteHostingCustomer(it) }
+        )
+    } else if (openApp != null && !openApp.usersLoaded) {
+        Stage2LoadingScreen(
+            appName = openApp.name,
+            failed = vm.stage2LoadFailed == openApp.id,
+            onRetry = { vm.ensureAppLoaded(openApp.id) },
+            onBack = { vm.openAppId = null }
         )
     } else if (openApp != null) {
         AppDashboardScreen(

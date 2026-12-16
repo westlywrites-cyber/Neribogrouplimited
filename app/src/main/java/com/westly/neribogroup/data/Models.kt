@@ -246,8 +246,14 @@ data class AppData(
     /** How this app earns from its users. Older apps are Free, Pro & Premium. */
     val paymentModel: PaymentModel = PaymentModel.FREE_PRO_PREMIUM,
     /** The one-time price in naira. Only used when [paymentModel] is One-time payment. 0 = not set. */
-    val oneTimePrice: Long = 0
+    val oneTimePrice: Long = 0,
+    /** Stage 2: counts of the listed users, read from the phone's saved copy while the users are not loaded. */
+    val userStats: UserStats? = null,
+    /** Stage 2: false while the users are not loaded (the counts then come from [userStats]). Always true in the old way. */
+    val usersLoaded: Boolean = true
 ) {
+    /** True when the numbers about the listed users come from [userStats] instead of the user list. */
+    private val statsMode: Boolean get() = !usersLoaded && userStats != null
     /** True when users pay once and unlock the app for good. */
     val isOneTime: Boolean get() = paymentModel == PaymentModel.ONE_TIME
 
@@ -275,23 +281,36 @@ data class AppData(
     val profit: Long get() = income - expenses
 
     /** Google Play apps count from the user list. Manual apps use the numbers typed in Edit. */
-    val totalUsers: Long by lazy { if (googlePlayEnabled) users.size.toLong() + audienceFree else manualTotalUsers }
+    val totalUsers: Long by lazy {
+        if (googlePlayEnabled) (if (statsMode) userStats!!.listed() else users.size.toLong()) + audienceFree else manualTotalUsers
+    }
     val premiumUsers: Long by lazy {
-        if (googlePlayEnabled) users.count { it.plan == Plan.PREMIUM }.toLong() + audiencePremium else manualPremiumUsers
+        if (googlePlayEnabled) {
+            (if (statsMode) userStats!!.count(Plan.PREMIUM) else users.count { it.plan == Plan.PREMIUM }.toLong()) + audiencePremium
+        } else {
+            manualPremiumUsers
+        }
     }
     val proUsers: Long by lazy {
-        if (googlePlayEnabled) users.count { it.plan == Plan.PRO }.toLong() + audiencePro else manualProUsers
+        if (googlePlayEnabled) {
+            (if (statsMode) userStats!!.count(Plan.PRO) else users.count { it.plan == Plan.PRO }.toLong()) + audiencePro
+        } else {
+            manualProUsers
+        }
     }
     val freeUsers: Long by lazy {
         if (googlePlayEnabled) {
-            users.count { it.plan == Plan.FREE }.toLong() + maxOf(0L, audienceFree - audiencePremium - audiencePro)
+            (if (statsMode) userStats!!.count(Plan.FREE) else users.count { it.plan == Plan.FREE }.toLong()) +
+                maxOf(0L, audienceFree - audiencePremium - audiencePro)
         } else {
             maxOf(0L, manualTotalUsers - manualPremiumUsers - manualProUsers)
         }
     }
 
     /** How many listed users came through each channel, counted once for this version of the app. */
-    private val rowsByChannel: Map<Channel, Int> by lazy { users.groupingBy { it.channel }.eachCount() }
+    private val rowsByChannel: Map<Channel, Int> by lazy {
+        if (statsMode) userStats!!.channelCounts() else users.groupingBy { it.channel }.eachCount()
+    }
 
     /** Answers that only change with the day, worked out once per day for this version of the app. */
     private val dayCache = ConcurrentHashMap<String, Long>()
@@ -321,13 +340,27 @@ data class AppData(
     }
 
     /** Neribo Deploy: all sites. Everybody has at least 1 site, so this is never less than the user count. */
-    val totalSites: Long by lazy { users.sumOf { maxOf(1, it.sites).toLong() } + audienceFree }
+    val totalSites: Long by lazy {
+        (if (statsMode) userStats!!.totalSites() else users.sumOf { maxOf(1, it.sites).toLong() }) + audienceFree
+    }
+
+    /** Users you added yourself: how many, and their sites (each has at least 1). */
+    val ownUserCount: Long get() = if (statsMode) userStats!!.ownUsers().first else users.count { !it.simulated }.toLong()
+    val ownUserSites: Long
+        get() = if (statsMode) userStats!!.ownUsers().second else users.filter { !it.simulated }.sumOf { maxOf(1, it.sites).toLong() }
+
+    /** Listed users made by the dice: how many, and their sites. */
+    val diceUserCount: Long get() = if (statsMode) userStats!!.diceUsers().first else users.count { it.simulated }.toLong()
+    val diceUserSites: Long
+        get() = if (statsMode) userStats!!.diceUsers().second else users.filter { it.simulated }.sumOf { maxOf(1, it.sites).toLong() }
 
     /** True for the Neribo Deploy app only: only it has users with sites. */
     val isDeployApp: Boolean get() = name.contains("deploy", ignoreCase = true)
 
     /** Users you added yourself with a typed storage amount (Customize). They are Free users for money. */
-    val customStorageUsers: List<AppUser> by lazy { users.filter { it.customStorageMb >= 0L && it.plan == Plan.FREE } }
+    val customStorageUsers: List<AppUser> by lazy {
+        if (statsMode) userStats!!.customStorageUsers() else users.filter { it.customStorageMb >= 0L && it.plan == Plan.FREE }
+    }
 
     /**
      * Free users who get the Free plan's storage size. In a Google Play app the Customize users are among the
@@ -370,7 +403,9 @@ data class AppData(
         }
         val start = dayStartMillis(now)
         val end = start + DAY_MILLIS
-        val rows = cachedForDay("newToday", dayKey(now)) { users.count { it.addedMillis >= start && it.addedMillis < end }.toLong() }
+        val rows = cachedForDay("newToday", dayKey(now)) {
+            if (statsMode) userStats!!.addedBetween(start, end) else users.count { it.addedMillis >= start && it.addedMillis < end }.toLong()
+        }
         return rows + (if (audienceTodayKey == dayKey(now)) audienceToday else 0L)
     }
 
@@ -381,7 +416,11 @@ data class AppData(
         val start = dayStartMillis(now)
         val end = start + DAY_MILLIS
         return cachedForDay("premiumToday", dayKey(now)) {
-            users.count { it.plan == Plan.PREMIUM && it.planStartMillis >= start && it.planStartMillis < end }.toLong()
+            if (statsMode) {
+                userStats!!.planStartedBetween(Plan.PREMIUM, start, end)
+            } else {
+                users.count { it.plan == Plan.PREMIUM && it.planStartMillis >= start && it.planStartMillis < end }.toLong()
+            }
         }
     }
 
@@ -392,7 +431,11 @@ data class AppData(
         val start = dayStartMillis(now)
         val end = start + DAY_MILLIS
         return cachedForDay("proToday", dayKey(now)) {
-            users.count { it.plan == Plan.PRO && it.planStartMillis >= start && it.planStartMillis < end }.toLong()
+            if (statsMode) {
+                userStats!!.planStartedBetween(Plan.PRO, start, end)
+            } else {
+                users.count { it.plan == Plan.PRO && it.planStartMillis >= start && it.planStartMillis < end }.toLong()
+            }
         }
     }
 
@@ -440,17 +483,24 @@ data class AppData(
         if (!googlePlayEnabled) return 0L
         val start = dayStartMillis(millis)
         val end = start + DAY_MILLIS
-        return cachedForDay("newOn", key) { users.count { it.addedMillis >= start && it.addedMillis < end }.toLong() }
+        return cachedForDay("newOn", key) {
+            if (statsMode) userStats!!.addedBetween(start, end) else users.count { it.addedMillis >= start && it.addedMillis < end }.toLong()
+        }
     }
 
     /** Listed users who were active today. */
-    fun listedActiveToday(now: Long): Long = cachedForDay("activeToday", dayKey(now)) { users.count { it.isActiveToday(now) }.toLong() }
+    fun listedActiveToday(now: Long): Long = cachedForDay("activeToday", dayKey(now)) {
+        if (statsMode) userStats!!.lastSeenAtLeast(dayStartMillis(now)) else users.count { it.isActiveToday(now) }.toLong()
+    }
 
     /** Listed users last seen 7 or more days ago. */
-    fun notSeenSevenDays(now: Long): Long = cachedForDay("notSeen7", dayKey(now)) { users.count { it.daysSinceSeen(now) >= 7L }.toLong() }
+    fun notSeenSevenDays(now: Long): Long = cachedForDay("notSeen7", dayKey(now)) {
+        if (statsMode) userStats!!.lastSeenBefore(startOfDayPlus(now, -6L)) else users.count { it.daysSinceSeen(now) >= 7L }.toLong()
+    }
 
     /** Users whose paid plan ends within [days] days (or has ended), counted once per day for this version of the app. */
     fun plansExpiringSoonCount(now: Long, days: Long): Long = cachedForDay("expiring$days", dayKey(now)) {
+        if (statsMode) return@cachedForDay userStats!!.expiringBefore(startOfDayPlus(now, days + 1L))
         users.count { user ->
             val left = user.planDaysLeft(now)
             left != null && left <= days
