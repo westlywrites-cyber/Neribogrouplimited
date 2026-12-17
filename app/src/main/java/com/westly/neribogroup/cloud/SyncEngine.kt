@@ -647,7 +647,7 @@ class SyncEngine(
     /** "Back up now": asks the cloud to keep a full copy of every document. Blocks: call from a background thread. */
     fun createBackup(label: String): BackupOutcome {
         return try {
-            if (config.cloudMode != CloudMode.ON || !loadSync().initialized) {
+            if (config.cloudMode != CloudMode.ON || (!loadSync().initialized && !Stage2Mode.lightActive)) {
                 return BackupOutcome(false, "Connect to the cloud first.")
             }
             if (!config.signedIn) return BackupOutcome(false, "Please sign in again. Your data on the phone is safe.")

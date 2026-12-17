@@ -141,17 +141,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Saves [updated] in the background. Returns true so it can stand in for the old direct file write. */
     private fun queueSave(updated: Ledger): Boolean {
+        if (Stage2Mode.lightActive) return stage2SaveBlocking(updated)
         ledgerWriter.save(updated)
         return true
+    }
+
+    /** Direct saving for the job steps (daily roll, Claude's jobs). Blocks: background threads only. True only when the cloud confirmed. */
+    private fun stage2SaveBlocking(updated: Ledger): Boolean {
+        if (stage2Saving) return false
+        stage2Saving = true
+        try {
+            val result = Stage2Saver(getApplication()).commit(ledger, updated)
+            return result is Stage2Saver.Result.Saved
+        } catch (e: Throwable) {
+            return false
+        } finally {
+            stage2Saving = false
+        }
+    }
+
+    /** Runs one job step. Direct saving talks to the internet, so it runs on a worker thread; the old way ran on the main thread. */
+    private fun hostPost(block: () -> Unit) {
+        if (Stage2Mode.lightActive) {
+            thread(start = true, name = "stage2-job") { block() }
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
+    /** Loads the users of the one app that a job rolls (and lets go of the other apps' users). Blocks: background threads only. */
+    private fun hydrateForJob(appId: String): Ledger {
+        val current = ledger
+        if (!Stage2Mode.lightActive) return current
+        val app = current.apps.firstOrNull { it.id == appId } ?: return current
+        if (app.usersLoaded) return current
+        val loaded = runCatching { Stage2LedgerLoader.loadAppUsers(getApplication(), LedgerSplitter.keyForApp(appId)) }
+            .getOrNull() ?: return current
+        val next = current.copy(
+            apps = current.apps.map { a ->
+                when {
+                    a.id == appId -> a.copy(users = loaded.users, planHistory = loaded.planHistory, usersLoaded = true)
+                    a.usersLoaded && a.userStats != null -> a.copy(users = emptyList(), planHistory = emptyList(), usersLoaded = false)
+                    else -> a
+                }
+            }
+        )
+        ledger = next
+        return next
     }
 
     /** Waits (background threads only) for the main-thread step, then for the disk. True when both finished. */
     private fun awaitAndFlush(latch: CountDownLatch): Boolean {
         val finished = try {
-            latch.await(15, TimeUnit.SECONDS)
+            latch.await(if (Stage2Mode.lightActive) 240L else 15L, TimeUnit.SECONDS)
         } catch (e: InterruptedException) {
             false
         }
+        if (Stage2Mode.lightActive) return finished
         return finished && ledgerWriter.flush()
     }
 
@@ -413,7 +459,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** AI mode counts only while the cloud is linked and signed in. Otherwise the app is as in Phase 3. */
     val aiActive: Boolean
-        get() = aiMode && cloudMode == CloudMode.ON && cloudSignedIn && cloudInitialized
+        get() = aiMode && cloudMode == CloudMode.ON && cloudSignedIn && (cloudInitialized || Stage2Mode.lightActive)
 
     /** Rolls an app on the main thread with the answers of Claude. Saves ledger.json before anything else. */
     private val jobHost = object : AiJobHost {
@@ -422,7 +468,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun rollSoftwareForJobs(preset: SoftwarePreset?, wallNow: Long): JobRollResult {
             val latch = CountDownLatch(1)
             val outcome = AtomicReference(JobRollResult.FAILED)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     if (!SoftwareEngine.canRoll(current, wallNow)) {
@@ -448,7 +494,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun applySoftwareRoll(dayKey: String, wallNow: Long, build: (Ledger, Long) -> Ledger?): JobRollResult {
             val latch = CountDownLatch(1)
             val outcome = AtomicReference(JobRollResult.FAILED)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     if (!SoftwareEngine.canRoll(current, wallNow) || current.software.lastRollDayKey >= dayKey) {
@@ -474,7 +520,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun rollSocialsForJobs(day: String, wallNow: Long, gains: Map<String, Long>, comment: String): JobRollResult {
             val latch = CountDownLatch(1)
             val outcome = AtomicReference(JobRollResult.FAILED)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     // A day after "today" (clock protection included) is never rolled.
@@ -502,7 +548,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (answers.isEmpty()) return true
             val latch = CountDownLatch(1)
             val ok = AtomicReference(false)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     var changed = false
@@ -540,7 +586,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun applyAppDay(appId: String, rolls: DayRolls): Boolean {
             val latch = CountDownLatch(1)
             val ok = AtomicReference(false)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     val updated = current.copy(
@@ -562,7 +608,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun applyRollNotes(advertComments: Map<String, String>, socialComments: Map<String, String>): Boolean {
             val latch = CountDownLatch(1)
             val ok = AtomicReference(false)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     var changed = false
@@ -599,7 +645,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun applyPromoChange(build: (Ledger, Long) -> Ledger?): Boolean {
             val latch = CountDownLatch(1)
             val ok = AtomicReference(false)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     val updated = build(current, maxOf(System.currentTimeMillis(), current.casesClockMillis))
@@ -621,12 +667,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun rollForJobs(appId: String, preset: PresetRoll?, wallNow: Long): JobRollResult {
             val latch = CountDownLatch(1)
             val outcome = AtomicReference(JobRollResult.FAILED)
-            mainHandler.post {
+            hostPost {
                 try {
-                    val current = ledger
+                    val current = hydrateForJob(appId)
                     val target = current.apps.firstOrNull { it.id == appId }
                     val now = maxOf(wallNow, current.casesClockMillis)
-                    if (target == null || !target.googlePlayEnabled ||
+                    if (target != null && Stage2Mode.lightActive && !target.usersLoaded) {
+                        // The users could not be loaded: nothing is rolled, the result stays FAILED and the next pass tries again.
+                    } else if (target == null || !target.googlePlayEnabled ||
                         DiceEngine.rollBlock(target, now) != RollBlock.OK
                     ) {
                         outcome.set(JobRollResult.BLOCKED)
@@ -652,12 +700,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val latch = CountDownLatch(1)
             val outcome = AtomicReference(JobRollResult.FAILED)
             val skeleton = AtomicReference<CaseSkeleton?>(null)
-            mainHandler.post {
+            hostPost {
                 try {
-                    val current = ledger
+                    val current = hydrateForJob(appId)
                     val target = current.apps.firstOrNull { it.id == appId }
                     val now = maxOf(wallNow, current.casesClockMillis)
-                    if (target == null || !target.googlePlayEnabled ||
+                    if (target != null && Stage2Mode.lightActive && !target.usersLoaded) {
+                        // The users could not be loaded: nothing is rolled, the result stays FAILED and the next pass tries again.
+                    } else if (target == null || !target.googlePlayEnabled ||
                         DiceEngine.rollBlock(target, now) != RollBlock.OK
                     ) {
                         outcome.set(JobRollResult.BLOCKED)
@@ -686,7 +736,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         override fun applyCase(caseId: String, wallNow: Long, build: (Ledger, Long) -> ComplaintCase?): CaseApplyResult {
             val latch = CountDownLatch(1)
             val outcome = AtomicReference(CaseApplyResult.FAILED)
-            mainHandler.post {
+            hostPost {
                 try {
                     val current = ledger
                     if (current.cases.any { it.id == caseId }) {
@@ -717,7 +767,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The AI mode switch. It can be turned on only when the cloud is linked and signed in. */
     fun updateAiMode(on: Boolean) {
         if (on) {
-            if (cloudConfig.cloudMode != CloudMode.ON || !cloudConfig.signedIn || !cloudInitialized) {
+            if (cloudConfig.cloudMode != CloudMode.ON || !cloudConfig.signedIn || !(cloudInitialized || Stage2Mode.lightActive)) {
                 aiMessage = "Connect to the cloud first (the Cloud card above)."
                 return
             }
@@ -910,6 +960,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var stage2Loading by mutableStateOf<String?>(null)
         private set
 
+    /** What the start-up screen says while the saved copy is filled for the first time (or why it could not be). */
+    var stage2BootText by mutableStateOf("")
+        private set
+
     /** The app whose users could not be loaded (Stage 2), or null. */
     var stage2LoadFailed by mutableStateOf<String?>(null)
         private set
@@ -962,14 +1016,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 stage2Saving = false
                 when (result) {
                     is Stage2Saver.Result.Saved -> {
+                        lastSyncStatus = CloudStatus.UP_TO_DATE
+                        cloudLastSyncMillis = System.currentTimeMillis()
+                        cloudStatus = computeCloudStatus()
                         ledger = newLedger
                         stage2Notice("Saved ✓", true)
+                        stage2PhotosNow(false)
                     }
                     is Stage2Saver.Result.NotEnabled -> {
                         stage2GateOffUntil = SystemClock.elapsedRealtime() + 300_000L
                         stage2Notice("New saving is not switched on yet. Nothing was changed.", true)
                     }
-                    is Stage2Saver.Result.Offline -> stage2Notice("No internet. Not saved.", true)
+                    is Stage2Saver.Result.Offline -> {
+                        lastSyncStatus = CloudStatus.WAITING_INTERNET
+                        cloudStatus = computeCloudStatus()
+                        stage2Notice("No internet. Not saved.", true)
+                    }
                     is Stage2Saver.Result.SignIn -> stage2Notice("Please sign in again. Not saved.", true)
                     is Stage2Saver.Result.Conflict -> {
                         stage2Notice(result.message, true)
@@ -977,6 +1039,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is Stage2Saver.Result.Failed -> stage2Notice(result.message, true)
                     is Stage2Saver.Result.Unconfirmed -> stage2Notice(result.message, true)
+                }
+            }
+        }
+    }
+
+    private var stage2PhotosRunning = false
+
+    /** Sends the photos that wait and fetches the ones other phones added. Does not touch the documents. */
+    private fun stage2PhotosNow(manual: Boolean) {
+        if (!Stage2Mode.lightActive || stage2PhotosRunning || !cloudConfig.signedIn) return
+        stage2PhotosRunning = true
+        thread(start = true, name = "stage2-photos") {
+            val changed = try {
+                mediaSync.process({ ledger }, manual)
+            } catch (e: Throwable) {
+                false
+            }
+            mainHandler.post {
+                stage2PhotosRunning = false
+                if (changed) {
+                    mediaTick += 1
+                    assetPhotoTick += 1
                 }
             }
         }
@@ -1073,7 +1157,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Stage 2: asks the cloud for anything new and, when the saved copy changed, shows it (only when no app's users are open). */
+    private var stage2LastRefreshAt = 0L
+
     private fun stage2BackgroundRefresh() {
+        stage2LastRefreshAt = SystemClock.elapsedRealtime()
         thread(start = true, name = "stage2-refresh") {
             // First finish any save whose answer was never seen (the same request is re-sent with the same id).
             val pending = runCatching { Stage2Saver(getApplication()).resolvePending() }.getOrNull()
@@ -1081,6 +1168,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 mainHandler.post { stage2Notice((pending as? Stage2Saver.Result.Unconfirmed)?.message ?: "A save is still unconfirmed.", true) }
             }
             val ok = runCatching { Stage2Repository(getApplication()).refresh({ }, { false }).ok }.getOrDefault(false)
+            mainHandler.post {
+                if (ok) {
+                    lastSyncStatus = CloudStatus.UP_TO_DATE
+                    cloudLastSyncMillis = System.currentTimeMillis()
+                } else {
+                    lastSyncStatus = CloudStatus.WAITING_INTERNET
+                }
+                cloudStatus = computeCloudStatus()
+            }
             if (!ok) return@thread
             val rebuilt = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
                 ?: return@thread
@@ -1094,22 +1190,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         cloudStatus = computeCloudStatus()
-        cloudConflicts = buildConflictInfos(startSync)
+        cloudConflicts = emptyList()
         // Reading ledger.json (a big JSON file) happens on a background thread, never on the main thread.
         thread(start = true, name = "ledger-loader") {
             // Stage 2: when the new loading is switched on and the saved copy is complete, open from it (ledger.json stays frozen).
             if (Stage2Flags.isOn(getApplication())) {
-                val light = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
-                if (light != null) {
+                var light = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
+                if (light == null) {
+                    // First open of this install (or its saved copy was never filled): fill it from the cloud, then open.
+                    mainHandler.post { stage2BootText = "Loading your data from the cloud…" }
+                    val filled = runCatching {
+                        Stage2Repository(getApplication()).refresh({ text -> mainHandler.post { stage2BootText = text } }, { false }).ok
+                    }.getOrDefault(false)
+                    if (filled) light = runCatching { Stage2LedgerLoader.buildLedger(getApplication(), System.currentTimeMillis()) }.getOrNull()
+                }
+                if (light == null) {
+                    mainHandler.post {
+                        stage2BootText = "Could not load your data. Check the internet, then close and open the app again."
+                    }
+                    return@thread
+                }
+                run {
+                    val lightLedger: Ledger = light
                     mainHandler.post {
                         Stage2Mode.lightActive = true
-                        ledger = light
-                        savedCasesClock = light.casesClockMillis
-                        savedSoftwareClock = light.software.clockMillis
-                        savedHostingClock = light.hosting.clockMillis
+                        ledger = lightLedger
+                        savedCasesClock = lightLedger.casesClockMillis
+                        savedSoftwareClock = lightLedger.software.clockMillis
+                        savedHostingClock = lightLedger.hosting.clockMillis
                         // ledgerWriter.open() is NOT called: nothing can write ledger.json in this mode.
                         ledgerReady = true
+                        cloudInitialized = true
+                        lastSyncStatus = CloudStatus.UP_TO_DATE
+                        cloudStatus = computeCloudStatus()
                         stage2BackgroundRefresh()
+                        // The window was already open while the saved copy loaded: start the job timer and the photos now.
+                        if (appInForeground) onAppResumed()
                     }
                     return@thread
                 }
@@ -1182,22 +1298,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var message = ""
             var restored = false
             try {
-                if (resetLink) cloudEngine.resetLinkState()
                 cloudConfig.projectUrl = cleanUrl
                 cloudConfig.anonKey = anonKey
                 cloudConfig.email = cleanEmail
                 when (val auth = cloudApi.signIn(cleanEmail, password)) {
                     AuthResult.Ok -> {
-                        if (cloudEngine.loadSync().initialized) {
-                            // Already linked on this phone: only the session comes back. No second upload.
-                            cloudConfig.cloudMode = CloudMode.ON
-                            restored = true
-                            outcome = LinkOutcome.Done
-                        } else {
-                            cloudConfig.cloudMode = CloudMode.LINKING
-                            mainHandler.post { cloudMode = CloudMode.LINKING; cloudSignedIn = true }
-                            outcome = cloudEngine.link(snapshot) { step -> postStep(step) }
-                        }
+                        // Direct saving: signing in only brings the session back. Nothing is linked, uploaded or merged.
+                        cloudConfig.cloudMode = CloudMode.ON
+                        restored = true
+                        outcome = LinkOutcome.Done
                     }
                     AuthResult.InvalidCredentials -> message = "Email or password is not right."
                     AuthResult.Offline -> message = "No internet. Try again when you are online."
@@ -1215,6 +1324,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** "Try again" / resume: runs the first-link protocol again for a signed-in phone. */
     fun retryLink() {
+        if (Stage2Flags.isOn(getApplication())) return
         if (cloudWorking) return
         if (!cloudSignedIn) {
             openLogin()
@@ -1227,12 +1337,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The owner chose "Use cloud data" (case B or C). */
     fun useCloudData() {
+        if (Stage2Flags.isOn(getApplication())) return
         if (cloudWorking) return
         runCloudTask { onStep -> cloudEngine.useCloudData(onStep) }
     }
 
     /** Case C: the owner typed REPLACE. */
     fun confirmReplaceCloud() {
+        if (Stage2Flags.isOn(getApplication())) return
         if (cloudWorking) return
         val snapshot = ledger
         runCloudTask { onStep -> cloudEngine.replaceCloudWithPhone(snapshot, onStep) }
@@ -1616,6 +1728,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         cloudMode = cloudConfig.cloudMode
         cloudSignedIn = cloudConfig.signedIn
         cloudEmail = cloudConfig.email
+        if (Stage2Mode.lightActive) {
+            // Direct saving: there is no sync state to read. Only the account and the photo notes are refreshed.
+            cloudInitialized = true
+            cloudProblem = ""
+            cloudLastError = ""
+            cloudPendingChanges = 0
+            cloudConflicts = emptyList()
+            refreshMediaState()
+            cloudStatus = computeCloudStatus()
+            return
+        }
         val sync = SyncStore.loadIfExists(getApplication())
         cloudInitialized = sync?.initialized ?: false
         cloudLastSyncMillis = sync?.lastSyncMillis ?: 0L
@@ -1667,10 +1790,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runSyncTask(task: () -> SyncResult) {
-        if (Stage2Mode.lightActive) {
-            stage2Notice("Sync is off while the new loading is on.")
-            return
-        }
+        // Direct saving is the only way: the old sync never starts.
+        if (Stage2Mode.lightActive || Stage2Flags.isOn(getApplication())) return
         if (!ledgerReady || cloudWorking || cloudSyncing) return
         if (cloudConfig.cloudMode != CloudMode.ON) {
             cloudSyncMessage = "Connect to the cloud first."
@@ -1799,8 +1920,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         appInForeground = true
         mainHandler.removeCallbacks(tickRunnable)
         mainHandler.postDelayed(tickRunnable, foregroundTickMillis())
-        // Stage 2 light mode: no AI ticks and no sync (nothing is saved or sent in this version).
-        if (Stage2Mode.lightActive) return
+        // Direct saving: no sync. The daily roll and Claude's jobs keep their timer, and photos are sent and fetched.
+        if (Stage2Mode.lightActive) {
+            mainHandler.removeCallbacks(aiTickRunnable)
+            aiFastUntil = SystemClock.elapsedRealtime() + AI_BURST_MILLIS
+            mainHandler.postDelayed(aiTickRunnable, AI_TICK_MILLIS)
+            stage2PhotosNow(false)
+            // Coming back to the app: look for changes made from another phone (at most once a minute).
+            if (ledgerReady && SystemClock.elapsedRealtime() - stage2LastRefreshAt > 60_000L) stage2BackgroundRefresh()
+            return
+        }
+        if (Stage2Flags.isOn(getApplication())) return
         mainHandler.removeCallbacks(aiTickRunnable)
         aiFastUntil = SystemClock.elapsedRealtime() + AI_BURST_MILLIS
         mainHandler.postDelayed(aiTickRunnable, AI_TICK_MILLIS)
@@ -1840,6 +1970,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * (a burst of changes gives one sync). Never called for cloud-applied changes.
      */
     private fun onLocalChange() {
+        if (Stage2Mode.lightActive || Stage2Flags.isOn(getApplication())) return
         if (applyingCloudData) return
         if (!appInForeground) return
         if (cloudConfig.cloudMode != CloudMode.ON || !cloudConfig.signedIn) return
@@ -1849,6 +1980,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The one door for every automatic sync. Busy = one more sync is remembered for when this one ends. */
     private fun autoSync() {
+        if (Stage2Mode.lightActive || Stage2Flags.isOn(getApplication())) return
         if (!ledgerReady) return
         if (cloudConfig.cloudMode != CloudMode.ON || !cloudConfig.signedIn) return
         if (cloudWorking) return

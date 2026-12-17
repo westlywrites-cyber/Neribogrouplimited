@@ -8,13 +8,13 @@ import java.text.NumberFormat
 import java.time.OffsetDateTime
 import java.util.Locale
 
-/** The switch for the new loading. OFF by default. While it is OFF nothing from Stage 2 runs. */
+/** Direct saving is the only mode of this build: it is always on and cannot be turned off from the app. */
 object Stage2Flags {
     private const val PREFS = "neribo_stage2"
     private const val KEY_ON = "newLoadingOn"
 
-    fun isOn(context: Context): Boolean =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ON, false)
+    @Suppress("UNUSED_PARAMETER")
+    fun isOn(context: Context): Boolean = true
 
     fun setOn(context: Context, on: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

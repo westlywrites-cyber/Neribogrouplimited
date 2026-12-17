@@ -152,7 +152,7 @@ class MainActivity : FragmentActivity() {
                     if (vm.ledgerReady) {
                         NeriboRoot(vm)
                     } else {
-                        LoadingCompany()
+                        LoadingCompany(vm.stage2BootText)
                     }
                     BiometricGateNotice(gate)
                     CrashNotice()
@@ -164,7 +164,7 @@ class MainActivity : FragmentActivity() {
 
 /** The start-up screen shown while ledger.json is read in the background. NCO shows the Dell boot picture. */
 @Composable
-private fun LoadingCompany() {
+private fun LoadingCompany(message: String = "") {
     if (BuildConfig.CEO_ONLY) {
         androidx.compose.foundation.layout.Column(
             modifier = androidx.compose.ui.Modifier
@@ -186,7 +186,7 @@ private fun LoadingCompany() {
             )
             androidx.compose.foundation.layout.Spacer(modifier = androidx.compose.ui.Modifier.height(10.dp))
             androidx.compose.material3.Text(
-                text = "Starting Windows…",
+                text = if (message.isBlank()) "Starting Windows…" else message,
                 color = androidx.compose.ui.graphics.Color.White,
                 fontSize = 13.sp
             )
@@ -206,7 +206,7 @@ private fun LoadingCompany() {
             ) {
                 androidx.compose.material3.CircularProgressIndicator()
                 androidx.compose.material3.Text(
-                    text = "Loading your company…",
+                    text = if (message.isBlank()) "Loading your company…" else message,
                     modifier = androidx.compose.ui.Modifier.padding(top = 16.dp),
                     color = androidx.compose.material3.MaterialTheme.colorScheme.onBackground
                 )
@@ -278,7 +278,7 @@ private fun NeriboRoot(vm: AppViewModel) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     Toast.makeText(
                         appContext,
-                        if (ok) "Backup saved. Photos are not inside the backup file; they sync through the cloud." else "Backup failed",
+                        if (ok) "Backup saved. Photos are not inside the backup file; they are kept in the cloud." else "Backup failed",
                         if (ok) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
                     ).show()
                 }

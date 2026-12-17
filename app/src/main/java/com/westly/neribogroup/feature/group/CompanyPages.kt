@@ -259,7 +259,7 @@ fun DocumentsScreen(
     PageFrame("Company documents", onBack) {
         item {
             Text(
-                "Registration papers and other company documents. Add a photo of each paper. Tap a photo to open it full screen. Photos are saved on this phone and synced to your cloud.",
+                "Registration papers and other company documents. Add a photo of each paper. Tap a photo to open it full screen. Photos are saved on this phone and in your cloud.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

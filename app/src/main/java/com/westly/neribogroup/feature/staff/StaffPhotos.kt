@@ -197,7 +197,7 @@ fun StaffPhotosSection(
         }
 
         Text(
-            text = "Photos are not inside the backup file; they sync through the cloud.",
+            text = "Photos are not inside the backup file; they are kept in the cloud.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

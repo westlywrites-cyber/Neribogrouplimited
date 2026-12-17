@@ -571,7 +571,7 @@ private fun EditCard(
         }
         Text(
             text = if (waiting) "Photo waiting to upload. Photo changes are saved at once."
-            else "Photo changes are saved at once. Pictures are not inside the backup file; they sync through the cloud.",
+            else "Photo changes are saved at once. Pictures are not inside the backup file; they are kept in the cloud.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

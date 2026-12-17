@@ -220,11 +220,7 @@ fun CloudCard(
         }
         if (state.deviceId.isNotEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
-            val notSynced = if (kind == CloudCardKind.LINKED) {
-                " · " + state.unsyncedDocs + (if (state.unsyncedDocs == 1) " document" else " documents") + " not synced yet"
-            } else {
-                ""
-            }
+            val notSynced = ""
             Text(
                 text = "Device " + state.deviceId.takeLast(8) + notSynced,
                 style = MaterialTheme.typography.bodySmall,
@@ -260,12 +256,6 @@ fun CloudCard(
                 CloudCardKind.LINKED -> {
                     val idle = !state.syncing && !state.working && !state.backupBusy && !history.restoring
                     TintedButton(
-                        text = if (state.syncing) "Syncing…" else "Sync now",
-                        onClick = onSyncNow,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = idle
-                    )
-                    TintedButton(
                         text = if (state.backupBusy) "Backing up…" else "Back up now",
                         onClick = onBackUp,
                         modifier = Modifier.fillMaxWidth(),
@@ -289,12 +279,6 @@ fun CloudCard(
                         )
                     }
                     TintedButton(
-                        text = "Show cloud history of…",
-                        onClick = onOpenHistory,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = idle
-                    )
-                    TintedButton(
                         text = "Sign out",
                         onClick = { confirmSignOut = true },
                         modifier = Modifier.fillMaxWidth(),
@@ -310,20 +294,6 @@ fun CloudCard(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !state.selfCheckRunning && !state.working
             )
-            if (state.signedIn) {
-                TintedButton(
-                    text = "New loading (test)",
-                    onClick = { showStage2 = true },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (Stage2Flags.isOn(importContext)) {
-                    TintedButton(
-                        text = "Import phone data (once)",
-                        onClick = { showImport = true },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
         }
     }
 
@@ -498,18 +468,13 @@ private fun HistoryProgress(text: String) {
 
 /** The calm one-line state of a linked phone. Reads the status the app already worked out. */
 private fun linkedStateLine(s: CloudCardState): String {
-    if (s.syncing || s.status == CloudStatus.SYNCING) return "Syncing…"
     return when (s.status) {
-        CloudStatus.WAITING_INTERNET -> {
-            val n = maxOf(1, maxOf(s.pendingChanges, s.unsyncedDocs))
-            "Waiting for internet — " + n + (if (n == 1) " change" else " changes") + " will sync later"
-        }
-        CloudStatus.PROBLEM -> "Sync problem — your data on the phone is safe"
+        CloudStatus.WAITING_INTERNET -> "Offline: showing saved data"
+        CloudStatus.PROBLEM -> "A problem. Your data in the cloud is safe"
         CloudStatus.SIGN_IN_AGAIN -> "Please sign in again"
         CloudStatus.NOT_CONNECTED -> "Not connected"
-        CloudStatus.UP_TO_DATE ->
-            if (s.lastSyncMillis > 0L) "Up to date · last synced " + formatTime(s.lastSyncMillis) else "Up to date"
-        CloudStatus.SYNCING -> "Syncing…"
+        CloudStatus.UP_TO_DATE, CloudStatus.SYNCING ->
+            if (s.lastSyncMillis > 0L) "Saved copy: up to date · " + formatTime(s.lastSyncMillis) else "Saved copy: up to date"
     }
 }
 

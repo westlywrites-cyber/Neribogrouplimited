@@ -481,7 +481,21 @@ class AiJobEngine(
     }
 
     private fun ready(): Boolean =
-        config.aiMode && config.cloudMode == CloudMode.ON && config.signedIn && load().initialized
+        config.aiMode && config.cloudMode == CloudMode.ON && config.signedIn &&
+            (load().initialized || Stage2Mode.lightActive)
+
+    private val ownLock = java.util.concurrent.locks.ReentrantLock()
+
+    /** One job pass at a time. Direct saving has no sync, so the passes use their own lock. Null when it could not be had. */
+    private fun <T> exclusive(waitMillis: Long, block: () -> T): T? {
+        if (!Stage2Mode.lightActive) return sync.runExclusive(waitMillis, block)
+        if (!ownLock.tryLock(waitMillis, java.util.concurrent.TimeUnit.MILLISECONDS)) return null
+        try {
+            return block()
+        } finally {
+            ownLock.unlock()
+        }
+    }
 
     private fun body(): JSONObject =
         JSONObject().put("p_op_id", UUID.randomUUID().toString()).put("p_device_id", config.deviceId)
@@ -494,7 +508,7 @@ class AiJobEngine(
 
     fun run(host: AiJobHost): AiRunResult {
         if (!ready()) return AiRunResult(ran = false)
-        val result = sync.runExclusive(10_000L) {
+        val result = exclusive(10_000L) {
             try {
                 runInner(host)
             } catch (e: Throwable) {
@@ -1685,7 +1699,7 @@ class AiJobEngine(
     /** The owner tapped "Write cases with the built-in generator": every waiting case is written now. */
     fun runCasesBuiltIn(host: AiJobHost): AiRunResult {
         if (!ready()) return AiRunResult(ran = false)
-        val result = sync.runExclusive(10_000L) {
+        val result = exclusive(10_000L) {
             try {
                 val read = readRows()
                 val rows = if (read.failure == null) read.cases else emptyList()
@@ -1718,7 +1732,7 @@ class AiJobEngine(
      */
     fun afterBuiltInRoll(appId: String, rolledMillis: Long, todayMillis: Long) {
         if (!ready()) return
-        sync.runExclusive(10_000L) {
+        exclusive(10_000L) {
             try {
                 val today = dayKey(todayMillis)
                 update { data ->
