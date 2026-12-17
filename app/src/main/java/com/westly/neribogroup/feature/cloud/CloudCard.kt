@@ -28,12 +28,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.westly.neribogroup.cloud.CloudMode
 import com.westly.neribogroup.cloud.CloudStatus
 import com.westly.neribogroup.cloud.HistoryDoc
 import com.westly.neribogroup.cloud.HistoryRow
+import com.westly.neribogroup.cloud.Stage2Flags
 import com.westly.neribogroup.feature.common.ConfirmDialog
 import com.westly.neribogroup.feature.common.DialogActions
 import com.westly.neribogroup.feature.common.FlatCard
@@ -165,6 +167,8 @@ fun CloudCard(
     var restoreAsk by remember { mutableStateOf<HistoryRow?>(null) }
     var showDetails by remember { mutableStateOf(false) }
     var showStage2 by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
+    val importContext = LocalContext.current.applicationContext
     val kind = cloudCardKind(state)
 
     FlatCard {
@@ -312,6 +316,13 @@ fun CloudCard(
                     onClick = { showStage2 = true },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (Stage2Flags.isOn(importContext)) {
+                    TintedButton(
+                        text = "Import phone data (once)",
+                        onClick = { showImport = true },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }
@@ -380,6 +391,9 @@ fun CloudCard(
     }
     if (showStage2) {
         Stage2TestDialog(onClose = { showStage2 = false })
+    }
+    if (showImport) {
+        Stage2ImportDialog(onClose = { showImport = false })
     }
 }
 
