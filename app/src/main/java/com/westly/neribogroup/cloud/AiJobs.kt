@@ -599,6 +599,8 @@ class AiJobEngine(
         val counts = LinkedHashMap<String, AiCounts>()
         var waiting = 0
         var answered = 0
+        // Apps whose answers are in the cloud but could not be applied in this pass (they are tried again next pass).
+        val stuck = LinkedHashSet<String>()
         val doneUpdates = LinkedHashMap<String, String>()
         var domains: List<String>? = null
         var publishProblem = ""
@@ -754,16 +756,22 @@ class AiJobEngine(
             }
 
             val wall = System.currentTimeMillis()
-            prepareAdverts(host, appId, wall)
             var skeleton: CaseSkeleton? = null
-            val rollResult: JobRollResult
-            if (preset != null) {
-                // Phase 5: the roll does not write the case itself; its skeleton is sent to Claude.
-                val outcome = host.rollWithSkeleton(appId, preset, wall)
-                rollResult = outcome.result
-                skeleton = outcome.skeleton
-            } else {
-                rollResult = host.rollForJobs(appId, null, wall)
+            var rollResult: JobRollResult = JobRollResult.FAILED
+            try {
+                prepareAdverts(host, appId, wall)
+                if (preset != null) {
+                    // Phase 5: the roll does not write the case itself; its skeleton is sent to Claude.
+                    val outcome = host.rollWithSkeleton(appId, preset, wall)
+                    rollResult = outcome.result
+                    skeleton = outcome.skeleton
+                } else {
+                    rollResult = host.rollForJobs(appId, null, wall)
+                }
+            } catch (e: Throwable) {
+                // One app that fails must not stop the apps after it. Nothing was marked: the next pass tries again.
+                stuck.add(live.name + " (" + e.javaClass.simpleName + ")")
+                rollResult = JobRollResult.FAILED
             }
             when (rollResult) {
                 JobRollResult.ROLLED -> {
@@ -779,6 +787,7 @@ class AiJobEngine(
                 JobRollResult.BLOCKED -> rejectAll(usable, "roll blocked")
                 JobRollResult.FAILED -> {
                     // The phone could not save. Nothing was marked: the next pass tries again.
+                    if (stuck.none { it.startsWith(live.name) }) stuck.add(live.name)
                     counts[appId] = AiCounts(submitted.size, submitted.size + openCount)
                     answered += submitted.size
                 }
@@ -819,6 +828,8 @@ class AiJobEngine(
 
         val message = when {
             publishProblem.isNotEmpty() -> publishProblem
+            stuck.isNotEmpty() -> "Could not apply yet: " + stuck.joinToString(", ") +
+                ". Claude's answers are safe in the cloud; the app tries again."
             caseRun.failure != null && !rolledAny -> failure(caseRun.failure).message
             soFailure != null && !rolledAny -> soFailure.message
             promoRun.failure != null && !rolledAny -> failure(promoRun.failure).message

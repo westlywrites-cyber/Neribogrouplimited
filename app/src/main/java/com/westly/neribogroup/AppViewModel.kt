@@ -19,6 +19,7 @@ import com.westly.neribogroup.cloud.Stage2Api
 import com.westly.neribogroup.cloud.Stage2Repository
 import com.westly.neribogroup.cloud.Stage2Result
 import com.westly.neribogroup.cloud.Stage2Saver
+import com.westly.neribogroup.cloud.Stage2UserStats
 import com.westly.neribogroup.cloud.SupabaseApi
 import com.westly.neribogroup.cloud.AiDone
 import com.westly.neribogroup.cloud.AiJobEngine
@@ -149,6 +150,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Direct saving for the job steps (daily roll, Claude's jobs). Blocks: background threads only. True only when the cloud confirmed. */
     private fun stage2SaveBlocking(updated: Ledger): Boolean {
         if (stage2Saving) return false
+        stage2SavingWhat = "Claude's roll"
         stage2Saving = true
         try {
             val result = Stage2Saver(getApplication()).commit(ledger, updated)
@@ -157,8 +159,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return false
         } finally {
             stage2Saving = false
+            stage2SavingWhat = ""
         }
     }
+
+    /** What the running save is, for the message when a second save is turned away. Empty = a save you made. */
+    @Volatile
+    private var stage2SavingWhat: String = ""
 
     /** Runs one job step. Direct saving talks to the internet, so it runs on a worker thread; the old way ran on the main thread. */
     private fun hostPost(block: () -> Unit) {
@@ -181,7 +188,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             apps = current.apps.map { a ->
                 when {
                     a.id == appId -> a.copy(users = loaded.users, planHistory = loaded.planHistory, usersLoaded = true)
-                    a.usersLoaded && a.userStats != null -> a.copy(users = emptyList(), planHistory = emptyList(), usersLoaded = false)
+                    a.usersLoaded && a.userStats != null -> a.copy(
+                        users = emptyList(), planHistory = emptyList(), usersLoaded = false,
+                        // The counts were remembered before this app's last save: read them again so the totals do not jump back.
+                        userStats = (a.userStats as? Stage2UserStats)?.fresh(System.currentTimeMillis()) ?: a.userStats
+                    )
                     else -> a
                 }
             }
@@ -995,7 +1006,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun stage2Commit(newLedger: Ledger) {
         if (stage2Saving) {
-            stage2Notice("Still saving. Wait a moment.", true)
+            val what = stage2SavingWhat
+            stage2Notice(
+                if (what.isNotEmpty()) what + " is still saving to the cloud. Your change was NOT made. Tap again in a moment."
+                else "Still saving. Wait a moment.",
+                true
+            )
             return
         }
         if (SystemClock.elapsedRealtime() < stage2GateOffUntil) {
@@ -1137,6 +1153,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         thread(start = true, name = "stage2-users") {
             val loaded = runCatching { Stage2LedgerLoader.loadAppUsers(getApplication(), LedgerSplitter.keyForApp(appId)) }
                 .getOrNull()
+            // The counts of the apps that are let go are read again here (background thread), so the totals do not jump back.
+            val freshStats = HashMap<String, Stage2UserStats>()
+            if (loaded != null) {
+                val stamp = System.currentTimeMillis()
+                for (other in ledger.apps) {
+                    val st = other.userStats as? Stage2UserStats
+                    if (other.id != appId && other.usersLoaded && st != null) {
+                        runCatching { st.fresh(stamp) }.getOrNull()?.let { freshStats[other.id] = it }
+                    }
+                }
+            }
             mainHandler.post {
                 stage2Loading = null
                 if (loaded == null) {
@@ -1146,7 +1173,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         apps = ledger.apps.map { a ->
                             when {
                                 a.id == appId -> a.copy(users = loaded.users, planHistory = loaded.planHistory, usersLoaded = true)
-                                a.usersLoaded && a.userStats != null -> a.copy(users = emptyList(), planHistory = emptyList(), usersLoaded = false)
+                                a.usersLoaded && a.userStats != null -> a.copy(
+                                    users = emptyList(), planHistory = emptyList(), usersLoaded = false,
+                                    userStats = freshStats[a.id] ?: a.userStats
+                                )
                                 else -> a
                             }
                         }

@@ -132,6 +132,12 @@ class Stage2UserStats(private val cache: Stage2Cache, private val docKey: String
         return value
     }
 
+    /**
+     * New answers read from the saved copy as it is NOW. The answers of this object were worked out and remembered
+     * before the last save, so after a roll they are old. Call from a background thread.
+     */
+    fun fresh(now: Long): Stage2UserStats = Stage2UserStats(cache, docKey).also { it.warmUp(now) }
+
     /** Works out today's numbers in advance. Call from a background thread. */
     fun warmUp(now: Long) {
         cache.ensureUserIndex(docKey)
