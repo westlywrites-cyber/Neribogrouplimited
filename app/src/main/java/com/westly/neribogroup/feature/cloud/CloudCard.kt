@@ -261,6 +261,12 @@ fun CloudCard(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = idle
                     )
+                    TintedButton(
+                        text = "Import phone data (once)",
+                        onClick = { showImport = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = idle
+                    )
                     if (state.backupBusy) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
