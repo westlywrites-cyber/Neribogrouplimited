@@ -176,6 +176,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Runaway stop (19 Dec 2026). A job roll must never start on top of an unfinished save, and never be tried again and
+     * again. Direct saving only: returns null when it is safe to roll, otherwise the result to hand back WITHOUT rolling.
+     *  1. An unconfirmed save (journal) is finished first, with its own ids. If it cannot be finished, nothing is rolled.
+     *     If it finished, the screen is brought to the cloud state; the roll day is then seen by rollBlock and no second
+     *     roll is made.
+     *  2. At most 3 roll attempts per app per day, counted on the phone and kept across restarts.
+     * Blocks: background threads only.
+     */
+    private fun rollGuard(appId: String, wallNow: Long): JobRollResult? {
+        if (!Stage2Mode.lightActive) return null
+        val ctx = getApplication<Application>()
+        val cache = com.westly.neribogroup.data.Stage2Cache.get(ctx)
+        if (cache.journalPendingCount() > 0) {
+            val unresolved = runCatching { Stage2Saver(ctx).resolvePending() }.getOrNull()
+            if (unresolved != null || cache.journalPendingCount() > 0) return JobRollResult.FAILED
+            val ok = runCatching { Stage2Repository(ctx).refresh({ }, { false }).ok }.getOrDefault(false)
+            if (!ok) return JobRollResult.FAILED
+            val rebuilt = runCatching { Stage2LedgerLoader.buildLedger(ctx, System.currentTimeMillis()) }.getOrNull()
+                ?: return JobRollResult.FAILED
+            ledger = rebuilt
+        }
+        return null
+    }
+
+    /** Counts one roll that is about to be saved. False when this app already used its 3 attempts today (light mode only). */
+    private fun rollAttemptAllowed(appId: String, wallNow: Long): Boolean {
+        if (!Stage2Mode.lightActive) return true
+        val today = dayKey(wallNow)
+        val key = "roll_attempts_" + appId
+        val raw = prefs.getString(key, "") ?: ""
+        val parts = raw.split("|")
+        val used = if (parts.size == 2 && parts[0] == today) (parts[1].toIntOrNull() ?: 0) else 0
+        if (used >= 3) return false
+        prefs.edit().putString(key, today + "|" + (used + 1)).commit()
+        return true
+    }
+
     /** Loads the users of the one app that a job rolls (and lets go of the other apps' users). Blocks: background threads only. */
     private fun hydrateForJob(appId: String): Ledger {
         val current = ledger
@@ -680,6 +718,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val outcome = AtomicReference(JobRollResult.FAILED)
             hostPost {
                 try {
+                    // Runaway stop: never roll on top of an unfinished save (the result stays FAILED, nothing is rolled).
+                    if (rollGuard(appId, wallNow) != null) return@hostPost
                     val current = hydrateForJob(appId)
                     val target = current.apps.firstOrNull { it.id == appId }
                     val now = maxOf(wallNow, current.casesClockMillis)
@@ -693,6 +733,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val rolled = DiceEngine.roll(current, appId, now, Random.Default, preset)
                         if (rolled === current) {
                             outcome.set(JobRollResult.BLOCKED)
+                        } else if (!rollAttemptAllowed(appId, wallNow)) {
+                            // 3 attempts used today: nothing more is tried, the result stays FAILED.
                         } else if (queueSave(rolled)) {
                             ledger = rolled
                             onLocalChange()
@@ -713,6 +755,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val skeleton = AtomicReference<CaseSkeleton?>(null)
             hostPost {
                 try {
+                    // Runaway stop: never roll on top of an unfinished save (the result stays FAILED, nothing is rolled).
+                    if (rollGuard(appId, wallNow) != null) return@hostPost
                     val current = hydrateForJob(appId)
                     val target = current.apps.firstOrNull { it.id == appId }
                     val now = maxOf(wallNow, current.casesClockMillis)
@@ -728,6 +772,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val (rolled, facts) = DiceEngine.rollWithFacts(current, appId, now, random, preset)
                         if (facts == null || rolled === current) {
                             outcome.set(JobRollResult.BLOCKED)
+                        } else if (!rollAttemptAllowed(appId, wallNow)) {
+                            // 3 attempts used today: nothing more is tried, the result stays FAILED.
                         } else if (queueSave(rolled)) {
                             ledger = rolled
                             onLocalChange()
