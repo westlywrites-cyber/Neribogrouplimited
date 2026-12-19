@@ -149,9 +149,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Direct saving for the job steps (daily roll, Claude's jobs). Blocks: background threads only. True only when the cloud confirmed. */
     private fun stage2SaveBlocking(updated: Ledger): Boolean {
-        if (stage2Saving) return false
-        stage2SavingWhat = "Claude's roll"
-        stage2Saving = true
+        synchronized(stage2SaveLock) {
+            if (stage2Saving) return false
+            stage2SavingWhat = "Claude's roll"
+            stage2Saving = true
+        }
         try {
             val result = Stage2Saver(getApplication()).commit(ledger, updated)
             return result is Stage2Saver.Result.Saved
@@ -162,6 +164,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             stage2SavingWhat = ""
         }
     }
+
+    /** Makes the "is a save running" check and the start of a job save one step, so two job threads cannot both start. */
+    private val stage2SaveLock = Any()
 
     /** What the running save is, for the message when a second save is turned away. Empty = a save you made. */
     @Volatile
@@ -182,11 +187,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      *  1. An unconfirmed save (journal) is finished first, with its own ids. If it cannot be finished, nothing is rolled.
      *     If it finished, the screen is brought to the cloud state; the roll day is then seen by rollBlock and no second
      *     roll is made.
-     *  2. At most 3 roll attempts per app per day, counted on the phone and kept across restarts.
+     *  2. At most 2 roll attempts per app per day, counted on the phone and kept across restarts.
      * Blocks: background threads only.
      */
     private fun rollGuard(appId: String, wallNow: Long): JobRollResult? {
         if (!Stage2Mode.lightActive) return null
+        // A save is still running (a big roll can take longer than the 4 minutes the job waits): never start another.
+        if (stage2Saving) return JobRollResult.FAILED
+        // This phone already saved this app's roll today (kept across restarts): the app is rolled, do not roll again.
+        if ((prefs.getString("roll_done_" + appId, "") ?: "") == dayKey(wallNow)) return JobRollResult.BLOCKED
         val ctx = getApplication<Application>()
         val cache = com.westly.neribogroup.data.Stage2Cache.get(ctx)
         if (cache.journalPendingCount() > 0) {
@@ -201,7 +210,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return null
     }
 
-    /** Counts one roll that is about to be saved. False when this app already used its 3 attempts today (light mode only). */
+    /** Counts one roll that is about to be saved. False when this app already used its 2 attempts today (light mode only). */
     private fun rollAttemptAllowed(appId: String, wallNow: Long): Boolean {
         if (!Stage2Mode.lightActive) return true
         val today = dayKey(wallNow)
@@ -209,9 +218,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val raw = prefs.getString(key, "") ?: ""
         val parts = raw.split("|")
         val used = if (parts.size == 2 && parts[0] == today) (parts[1].toIntOrNull() ?: 0) else 0
-        if (used >= 3) return false
+        if (used >= 2) return false
         prefs.edit().putString(key, today + "|" + (used + 1)).commit()
         return true
+    }
+
+    /** Remembers on the phone that this app's roll for today was saved to the cloud (light mode only). */
+    private fun markRollSaved(appId: String, wallNow: Long) {
+        if (!Stage2Mode.lightActive) return
+        prefs.edit().putString("roll_done_" + appId, dayKey(wallNow)).commit()
     }
 
     /** Loads the users of the one app that a job rolls (and lets go of the other apps' users). Blocks: background threads only. */
@@ -719,7 +734,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             hostPost {
                 try {
                     // Runaway stop: never roll on top of an unfinished save (the result stays FAILED, nothing is rolled).
-                    if (rollGuard(appId, wallNow) != null) return@hostPost
+                    val blocked = rollGuard(appId, wallNow)
+                    if (blocked != null) {
+                        outcome.set(blocked)
+                        return@hostPost
+                    }
                     val current = hydrateForJob(appId)
                     val target = current.apps.firstOrNull { it.id == appId }
                     val now = maxOf(wallNow, current.casesClockMillis)
@@ -734,8 +753,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         if (rolled === current) {
                             outcome.set(JobRollResult.BLOCKED)
                         } else if (!rollAttemptAllowed(appId, wallNow)) {
-                            // 3 attempts used today: nothing more is tried, the result stays FAILED.
+                            // 2 attempts used today: nothing more is tried, the result stays FAILED.
                         } else if (queueSave(rolled)) {
+                            markRollSaved(appId, wallNow)
                             ledger = rolled
                             onLocalChange()
                             outcome.set(JobRollResult.ROLLED)
@@ -756,7 +776,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             hostPost {
                 try {
                     // Runaway stop: never roll on top of an unfinished save (the result stays FAILED, nothing is rolled).
-                    if (rollGuard(appId, wallNow) != null) return@hostPost
+                    val blocked = rollGuard(appId, wallNow)
+                    if (blocked != null) {
+                        outcome.set(blocked)
+                        return@hostPost
+                    }
                     val current = hydrateForJob(appId)
                     val target = current.apps.firstOrNull { it.id == appId }
                     val now = maxOf(wallNow, current.casesClockMillis)
@@ -773,8 +797,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         if (facts == null || rolled === current) {
                             outcome.set(JobRollResult.BLOCKED)
                         } else if (!rollAttemptAllowed(appId, wallNow)) {
-                            // 3 attempts used today: nothing more is tried, the result stays FAILED.
+                            // 2 attempts used today: nothing more is tried, the result stays FAILED.
                         } else if (queueSave(rolled)) {
+                            markRollSaved(appId, wallNow)
                             ledger = rolled
                             onLocalChange()
                             skeleton.set(CaseGenerator.decideSkeleton(rolled, appId, facts, now, random))
